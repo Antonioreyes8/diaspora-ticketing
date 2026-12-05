@@ -1,5 +1,3 @@
 {
-  "crons": [
-    { "path": "/api/internal/monitoring", "schedule": "0 10 * * *" }
-  ]
+  "crons": []
 }

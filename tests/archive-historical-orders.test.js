@@ -40,6 +40,49 @@ describe("historical import", () => {
     expect(upsert).not.toHaveBeenCalled();
   });
 
+  it("verifies complete order and ticket records without writing", async () => {
+    const id = "00000000-0000-4000-8000-000000000001";
+    const order = { id, created_at: "2026-12-05T00:00:00Z" };
+    const ticket = { id: "00000000-0000-4000-8000-000000000002", order_id: id, qr_token: "private" };
+    const archived = { created_at: "2026-12-05T00:00:00+00:00", order_data: order, tickets_data: [ticket] };
+    const upsert = vi.fn();
+    const destination = {
+      from: () => ({
+        select: (_columns, options) => options?.head
+          ? Promise.resolve({ count: 1, error: null })
+          : { eq: () => ({ maybeSingle: async () => ({ data: archived, error: null }) }) },
+        upsert,
+      }),
+    };
+
+    expect(await archiveHistoricalOrders(source(), destination, false, true)).toEqual({ orders: 1, tickets: 1 });
+    expect(upsert).not.toHaveBeenCalled();
+    archived.tickets_data[0] = { ...ticket, qr_token: "changed" };
+    await expect(archiveHistoricalOrders(source(), destination, false, true)).rejects.toThrow("do not match");
+    archived.tickets_data[0] = ticket;
+    archived.order_data = { ...order, status: "changed" };
+    await expect(archiveHistoricalOrders(source(), destination, false, true)).rejects.toThrow("do not match");
+  });
+
+  it("rejects a missing or extra archived order during verification", async () => {
+    const destination = {
+      from: () => ({ select: async () => ({ count: 0, error: null }) }),
+    };
+    await expect(archiveHistoricalOrders(source(), destination, false, true)).rejects.toThrow("counts do not match");
+    await expect(archiveHistoricalOrders(source(), destination, true, true)).rejects.toThrow("separately");
+  });
+
+  it("rejects a missing order even when the totals match", async () => {
+    const destination = {
+      from: () => ({
+        select: (_columns, options) => options?.head
+          ? Promise.resolve({ count: 1, error: null })
+          : { eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) },
+      }),
+    };
+    await expect(archiveHistoricalOrders(source(), destination, false, true)).rejects.toThrow("do not match");
+  });
+
   it("includes orders on later pages without copying any data during preview", async () => {
     const orders = Array.from({ length: 501 }, (_, i) => ({
       id: `00000000-0000-4000-8000-${String(i + 1).padStart(12, "0")}`,

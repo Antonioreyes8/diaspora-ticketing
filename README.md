@@ -108,13 +108,10 @@ create or retry a refund. Failed verifications are not recorded by the audit
 function. Do not retry an ambiguous refund merely because a search found no
 candidates.
 
-A daily Vercel cron checks unresolved email, sold-out notice, sold-out refund,
-and individual-refund records older than one hour. If any exist, it sends a
-count-only email to `TICKETING_MONITORING_EMAIL` through Resend. Configure that
-address, `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, and a random `CRON_SECRET` of
-at least 32 characters in Vercel. Vercel sends the secret to the cron endpoint
-automatically. Monitoring failures appear in Vercel logs; this daily check is
-not an outage monitor and is not immediate.
+There are no automatic monitoring emails. Review the ticket orders dashboard
+for email and sold-out refund queues, and inspect individual orders for
+sold-out notice and ticket refund statuses. Customer ticket and sold-out
+notification emails still require `RESEND_API_KEY` and `RESEND_FROM_EMAIL`.
 After applying its migration, run the rollback-only test:
 
 ```bash
@@ -318,7 +315,7 @@ refund's request-ID metadata before linking it to a reservation. It must fetch
 the current refund from Stripe, serialize reconciliation for each refund, and
 retry after a version conflict; webhook events alone can arrive out of order.
 External Stripe refunds also require reconciliation; unlinked external refunds
-are not included in the daily alert.
+are not shown in these queues.
 
 For read-only admin order access, the ticketing service exposes
 `/api/internal/admin/orders`. It requires `TICKETING_ADMIN_API_TOKEN`, a
@@ -344,13 +341,19 @@ then run the import:
 ```bash
 node --env-file=.env.history.local scripts/archive-historical-orders.mjs
 node --env-file=.env.history.local scripts/archive-historical-orders.mjs --apply
+node --env-file=.env.history.local scripts/archive-historical-orders.mjs --verify
 ```
 
 The script stops if tickets have no associated order or a database request
 fails, and checks the total ticket count. A failed import may have written
 some orders; rerun it after resolving the error. It reports counts, not customer
-data. Importing while old orders are still changing is a snapshot, not an
-ongoing synchronization. Run the
+data. Verification compares every archived order and ticket with its source and
+requires the order counts to match. It does not write or delete records.
+Importing or verifying while old orders are still changing is a snapshot, not an
+ongoing synchronization. Stop the old checkout, settle outstanding webhook
+events, then repeat the import and verification before considering removal of
+the original data. The archive is view-only and does not replace active ticket
+validation or inventory. Run the
 rollback-only database test after applying the archive migration:
 
 ```bash
