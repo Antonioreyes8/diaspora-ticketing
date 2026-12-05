@@ -10,7 +10,7 @@ vi.mock("@/lib/supabase-admin", () => ({ getSupabaseAdmin: mocks.getSupabaseAdmi
 vi.mock("@/lib/events", () => ({ getCurrentEvent: mocks.getCurrentEvent }));
 vi.mock("@/lib/ticket-email", () => ({ renderTicketEmail: mocks.renderTicketEmail }));
 
-import { sendInitialTicketEmail } from "@/lib/send-ticket-email";
+import { retryFailedTicketEmail, sendInitialTicketEmail } from "@/lib/send-ticket-email";
 
 const orderId = "00000000-0000-4000-8000-000000000001";
 const attemptId = "00000000-0000-4000-8000-000000000002";
@@ -41,7 +41,7 @@ describe("initial ticket email", () => {
     pages = [[row], []];
     order = { id: orderId, user_email: "buyer@example.com", quantity: 1, status: "fulfilled" };
     rpc.mockImplementation(async (name: string) => ({
-      data: name === "reserve_ticket_email_attempt" ? "created" : "updated", error: null,
+      data: name === "reserve_ticket_email_attempt" || name === "reserve_failed_ticket_email_retry" ? "created" : "updated", error: null,
     }));
     mocks.getSupabaseAdmin.mockReturnValue({
       rpc,
@@ -91,6 +91,20 @@ describe("initial ticket email", () => {
     await expect(sendInitialTicketEmail(orderId, attemptId)).resolves.toBe("already_exists");
     expect(fetchMock).not.toHaveBeenCalled();
     expect(rpc).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses the audited failed-only reservation for admin retries", async () => {
+    const actorId = "00000000-0000-4000-8000-000000000003";
+    await expect(retryFailedTicketEmail(orderId, attemptId, actorId)).resolves.toBe("accepted");
+    expect(rpc).toHaveBeenCalledWith("reserve_failed_ticket_email_retry", {
+      p_order_id: orderId, p_attempt_id: attemptId, p_requested_by: actorId,
+    });
+  });
+
+  it("does not send if a retry reservation is rejected", async () => {
+    rpc.mockResolvedValueOnce({ data: null, error: new Error("unresolved") });
+    await expect(retryFailedTicketEmail(orderId, attemptId, "00000000-0000-4000-8000-000000000003")).rejects.toThrow("reserve");
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it.each([

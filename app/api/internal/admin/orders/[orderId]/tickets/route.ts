@@ -36,7 +36,8 @@ export async function GET(request: Request, context: { params: Promise<{ orderId
   const cursor = cursorValue === null ? null : parseCursor(cursorValue);
   if (cursorValue !== null && !cursor) return adminResponse({ error: "Invalid cursor" }, 400);
 
-  let query = getSupabaseAdmin()
+  const db = getSupabaseAdmin();
+  let query = db
     .from("tickets")
     .select("id, order_id, order_ticket_number, project_id, ticket_code, status, first_name, last_name, issued_at")
     .eq("order_id", orderId)
@@ -56,6 +57,33 @@ export async function GET(request: Request, context: { params: Promise<{ orderId
     return adminResponse({ error: "Could not load tickets" }, 500);
   }
   const tickets = data.slice(0, pageSize);
+  const refunds = new Map<string, { id: string; amount: number; status: string }[]>();
+  const ticketIds = tickets.map((ticket) => ticket.id);
+  if (ticketIds.length) {
+    for (let offset = 0; ; offset += 500) {
+      const { data: rows, error: refundError } = await db.from("ticket_refunds")
+        .select("id, ticket_id, amount, status").eq("order_id", orderId.toLowerCase())
+        .in("ticket_id", ticketIds).order("id").range(offset, offset + 499);
+      if (refundError || !Array.isArray(rows)) {
+        console.error("Could not load ticket refund statuses", refundError);
+        return adminResponse({ error: "Could not load tickets" }, 500);
+      }
+      for (const row of rows) {
+        if (!row || typeof row.id !== "string" || !uuidPattern.test(row.id)
+          || typeof row.ticket_id !== "string" || !ticketIds.includes(row.ticket_id)
+          || typeof row.amount !== "number" || !Number.isSafeInteger(row.amount) || row.amount <= 0
+          || typeof row.status !== "string"
+          || !["reserved", "unknown", "pending", "succeeded", "failed", "canceled"].includes(row.status)) {
+          console.error("Invalid ticket refund status");
+          return adminResponse({ error: "Could not load tickets" }, 500);
+        }
+        const existing = refunds.get(row.ticket_id) ?? [];
+        existing.push({ id: row.id, amount: row.amount, status: row.status });
+        refunds.set(row.ticket_id, existing);
+      }
+      if (rows.length < 500) break;
+    }
+  }
   let nextCursor: string | null = null;
   if (data.length > pageSize) {
     const last = tickets[tickets.length - 1];
@@ -66,5 +94,5 @@ export async function GET(request: Request, context: { params: Promise<{ orderId
     }
     nextCursor = Buffer.from(JSON.stringify(next)).toString("base64url");
   }
-  return adminResponse({ tickets, nextCursor });
+  return adminResponse({ tickets: tickets.map((ticket) => ({ ...ticket, refunds: refunds.get(ticket.id) ?? [] })), nextCursor });
 }

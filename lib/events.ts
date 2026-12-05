@@ -6,6 +6,7 @@ export type CurrentEvent = EventSummary & {
   slug: string | null;
   location: string | null;
   img: string | null;
+  description?: string | null;
 };
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -27,7 +28,8 @@ function isCurrentEvent(value: unknown): value is CurrentEvent {
     && typeof value.event_date === "string" && !Number.isNaN(Date.parse(value.event_date))
     && "slug" in value && isNullableString(value.slug)
     && "location" in value && isNullableString(value.location)
-    && "img" in value && isNullableString(value.img);
+    && "img" in value && isNullableString(value.img)
+    && (!("description" in value) || isNullableString(value.description));
 }
 
 function mainSiteUrl(path: string) {
@@ -36,7 +38,7 @@ function mainSiteUrl(path: string) {
   return new URL(path, base);
 }
 
-export async function getUpcomingEvents(): Promise<EventSummary[]> {
+export async function getUpcomingEvents(): Promise<CurrentEvent[]> {
   const response = await fetch(mainSiteUrl("/api/events"), {
     cache: "no-store",
     signal: AbortSignal.timeout(10000),
@@ -44,7 +46,7 @@ export async function getUpcomingEvents(): Promise<EventSummary[]> {
   if (!response.ok) throw new Error("Could not load events from the main site");
 
   const data: unknown = await response.json();
-  if (!isObject(data) || !Array.isArray(data.events) || !data.events.every(isEventSummary)) {
+  if (!isObject(data) || !Array.isArray(data.events) || !data.events.every(isCurrentEvent)) {
     throw new Error("Invalid events response from the main site");
   }
   return data.events;

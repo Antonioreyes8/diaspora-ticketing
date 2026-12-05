@@ -51,14 +51,25 @@ function isObject(value: unknown): value is Record<string, unknown> {
 }
 
 export async function sendInitialTicketEmail(orderId: string, attemptId: string) {
+  return sendTicketEmail(orderId, attemptId, null);
+}
+
+export async function retryFailedTicketEmail(orderId: string, attemptId: string, actorId: string) {
+  return sendTicketEmail(orderId, attemptId, actorId);
+}
+
+async function sendTicketEmail(orderId: string, attemptId: string, actorId: string | null) {
   const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-  if (!uuid.test(orderId) || !uuid.test(attemptId)) throw new Error("Invalid ticket email identifiers.");
+  if (!uuid.test(orderId) || !uuid.test(attemptId) || (actorId !== null && !uuid.test(actorId))) {
+    throw new Error("Invalid ticket email identifiers.");
+  }
 
   const db = getSupabaseAdmin();
-  const { data: reservation, error: reservationError } = await db.rpc("reserve_ticket_email_attempt", {
+  const { data: reservation, error: reservationError } = await db.rpc(
+    actorId === null ? "reserve_ticket_email_attempt" : "reserve_failed_ticket_email_retry", {
     p_attempt_id: attemptId,
     p_order_id: orderId,
-    p_requested_by: null,
+    p_requested_by: actorId,
   });
   if (reservationError) throw new Error("Could not reserve the ticket email attempt.", { cause: reservationError });
   if (reservation === "already_exists") return "already_exists";

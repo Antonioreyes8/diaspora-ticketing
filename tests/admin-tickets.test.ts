@@ -29,6 +29,7 @@ describe("internal order tickets", () => {
       resolve({ data: [], error: null }),
   };
   const from = vi.fn();
+  const refunds = { select: vi.fn(), eq: vi.fn(), in: vi.fn(), order: vi.fn(), range: vi.fn() };
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -37,7 +38,9 @@ describe("internal order tickets", () => {
       method.mockReturnValue(query);
     }
     query.then = (resolve) => resolve({ data: [], error: null });
-    from.mockReturnValue(query);
+    for (const method of [refunds.select, refunds.eq, refunds.in, refunds.order]) method.mockReturnValue(refunds);
+    refunds.range.mockResolvedValue({ data: [], error: null });
+    from.mockImplementation((table: string) => table === "ticket_refunds" ? refunds : query);
     mocks.getSupabaseAdmin.mockReturnValue({ from });
   });
 
@@ -69,6 +72,17 @@ describe("internal order tickets", () => {
     await GET(request(cursor), context);
     expect(query.is).toHaveBeenCalledWith("order_ticket_number", null);
     expect(query.gt).toHaveBeenCalledWith("id", "00000000-0000-0000-0000-000000000010");
+  });
+
+  it("includes refund status without exposing payment details", async () => {
+    const ticketId = "00000000-0000-0000-0000-000000000002";
+    const refundId = "00000000-0000-0000-0000-000000000003";
+    query.then = (resolve) => resolve({ data: [{ id: ticketId, order_ticket_number: 1 }], error: null });
+    refunds.range.mockResolvedValue({ data: [{ id: refundId, ticket_id: ticketId, amount: 1000, status: "unknown" }], error: null });
+    expect(await (await GET(request(), context)).json()).toEqual({
+      tickets: [{ id: ticketId, order_ticket_number: 1, refunds: [{ id: refundId, amount: 1000, status: "unknown" }] }],
+      nextCursor: null,
+    });
   });
 
   it("rejects malformed cursors without querying", async () => {

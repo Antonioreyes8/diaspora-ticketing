@@ -1,0 +1,201 @@
+"use client";
+
+import Image from "next/image";
+import { useState, useSyncExternalStore } from "react";
+import styles from "./ticket-shop.module.css";
+
+export type ShopEvent = {
+  id: number;
+  title: string;
+  date: string;
+  location: string | null;
+  image: string | null;
+  description?: string | null;
+  price: number | null;
+  limit: number | null;
+};
+
+const money = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+const storageKey = "diaspora-ticket-checkout";
+
+function subscribeToStorage(callback: () => void) {
+  window.addEventListener("storage", callback);
+  return () => window.removeEventListener("storage", callback);
+}
+
+function savedCheckout() {
+  try {
+    return sessionStorage.getItem(storageKey);
+  } catch (error) {
+    console.error("Could not read the saved checkout", error);
+    return null;
+  }
+}
+
+export function restoreCart(saved: string | null, events: ShopEvent[]): Record<number, number> {
+  if (!saved) return {};
+  try {
+    const data: unknown = JSON.parse(saved);
+    if (typeof data !== "object" || data === null || !("items" in data) || !Array.isArray(data.items)
+      || data.items.length > 5) return {};
+    const cart: Record<number, number> = {};
+    for (const item of data.items) {
+      if (typeof item !== "object" || item === null || !("event_id" in item) || !("quantity" in item)
+        || typeof item.event_id !== "number" || typeof item.quantity !== "number"
+        || !Number.isSafeInteger(item.quantity) || item.quantity < 1 || cart[item.event_id]) return {};
+      const event = events.find((candidate) => candidate.id === item.event_id);
+      if (!event || event.price === null || event.limit === null || item.quantity > event.limit) return {};
+      cart[item.event_id] = item.quantity;
+    }
+    return cart;
+  } catch {
+    return {};
+  }
+}
+
+export default function TicketShop({ events, checkoutEnabled = false }: { events: ShopEvent[]; checkoutEnabled?: boolean }) {
+  const [editedCart, setCart] = useState<Record<number, number> | null>(null);
+  const saved = useSyncExternalStore(subscribeToStorage, savedCheckout, () => null);
+  const cart = editedCart ?? restoreCart(saved, events);
+  const [message, setMessage] = useState("");
+  const [busy, setBusy] = useState(false);
+  const selected = events.filter((event) => (cart[event.id] ?? 0) > 0 && event.price !== null);
+  const cartCount = selected.reduce((sum, event) => sum + cart[event.id], 0);
+  const total = selected.reduce((sum, event) => sum + (event.price ?? 0) * cart[event.id], 0);
+
+  function update(event: ShopEvent, quantity: number) {
+    if (event.limit === null) return;
+    if (quantity > event.limit) {
+      setMessage(`The limit for ${event.title} is ${event.limit} tickets.`);
+      return;
+    }
+    if (quantity > 0 && !cart[event.id] && selected.length >= 5) {
+      setMessage("A cart can contain up to five events.");
+      return;
+    }
+    setMessage("");
+    setCart((current) => ({ ...(current ?? cart), [event.id]: Math.max(0, quantity) }));
+  }
+
+  async function checkout() {
+    if (!checkoutEnabled || selected.length === 0 || busy) return;
+    setCart(cart);
+    setBusy(true);
+    setMessage("");
+    try {
+      const items = selected.map((event) => ({ event_id: event.id, quantity: cart[event.id] }));
+      const key = storageKey;
+      const saved = sessionStorage.getItem(key);
+      let requestId: string | null = null;
+      if (saved) {
+        try {
+          const previous: unknown = JSON.parse(saved);
+          if (typeof previous === "object" && previous !== null && "requestId" in previous
+            && typeof previous.requestId === "string" && /^[0-9a-f-]{36}$/i.test(previous.requestId)
+            && "items" in previous && JSON.stringify(previous.items) === JSON.stringify(items)) {
+            requestId = previous.requestId;
+          }
+        } catch {
+          sessionStorage.removeItem(key);
+        }
+      }
+      requestId ??= crypto.randomUUID();
+      sessionStorage.setItem(key, JSON.stringify({ requestId, items }));
+      const response = await fetch("/api/checkout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ requestId, items }),
+      });
+      const result: unknown = await response.json();
+      if (response.status === 409 && typeof result === "object" && result !== null
+        && "code" in result && result.code === "checkout_expired") {
+        sessionStorage.removeItem(key);
+        throw new Error("Your previous checkout expired. Select checkout again to start a new one.");
+      }
+      if (!response.ok || typeof result !== "object" || result === null
+        || !("checkoutUrl" in result) || typeof result.checkoutUrl !== "string"
+        || !("sessionId" in result) || typeof result.sessionId !== "string" || !/^cs_test_[A-Za-z0-9_]+$/.test(result.sessionId)) {
+        throw new Error("Checkout could not be started. Please try again with the same cart.");
+      }
+      const url = new URL(result.checkoutUrl);
+      if (url.protocol !== "https:" || url.hostname !== "checkout.stripe.com" || url.username || url.password) {
+        throw new Error("Checkout returned an invalid URL.");
+      }
+      sessionStorage.setItem(key, JSON.stringify({ requestId, items, sessionId: result.sessionId }));
+      window.location.assign(url.toString());
+    } catch (error) {
+      setMessage(error instanceof Error ? error.message : "Checkout could not be started.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return <div className={styles.shop}>
+    <header className={styles.header}>
+      <a href="https://thediasporaproject.org" className={styles.brand}>THE DIASPORA PROJECT</a>
+      <a href="#cart" className={styles.cartLink}>Cart ({cartCount})</a>
+    </header>
+    <div className={styles.layout}>
+      <section aria-labelledby="shop-title">
+        <p className={styles.eyebrow}>EVENTS &amp; EXPERIENCES</p>
+        <h1 id="shop-title">Upcoming events</h1>
+        <p className={styles.intro}>Find your next experience with The Diaspora Project.</p>
+        {events.length === 0 && <p>No upcoming events yet.</p>}
+        <div className={styles.grid}>
+          {events.map((event) => <article className={`${styles.card} ${event.image && /^https?:\/\//.test(event.image) ? styles.hasImage : ""}`} key={event.id}>
+            {event.image && /^https?:\/\//.test(event.image) && <div className={styles.image}>
+              <Image src={event.image} alt={`${event.title} event flyer`} fill sizes="(max-width: 700px) 100vw, 40vw" unoptimized />
+            </div>}
+            <div className={styles.cardBody}>
+              <p className={styles.date}>{new Date(event.date).toLocaleDateString("en-US", {
+                year: "numeric", month: "long", day: "numeric", timeZone: "UTC",
+              })} (UTC)</p>
+              <h2>{event.title}</h2>
+              {event.location && <p className={styles.location}>{event.location}</p>}
+              {event.description && <p className={styles.description}>{event.description}</p>}
+              <div className={styles.cardFooter}>
+                <strong>{event.price === null ? "Tickets not configured" : money.format(event.price / 100)}</strong>
+                <button type="button" disabled={event.price === null || event.limit === null
+                  || (cart[event.id] ?? 0) >= event.limit}
+                  aria-label={`Add ${event.title} ticket to cart`}
+                  onClick={() => update(event, (cart[event.id] ?? 0) + 1)}>
+                  {cart[event.id] ? `Added ${cart[event.id]}` : "Add to cart"} <span aria-hidden="true">+</span>
+                </button>
+              </div>
+            </div>
+          </article>)}
+        </div>
+      </section>
+      <aside className={styles.cart} id="cart" aria-labelledby="cart-title">
+        <div className={styles.cartHeading}>
+          <h2 id="cart-title">Your cart</h2>
+          <span>{cartCount} {cartCount === 1 ? "ticket" : "tickets"}</span>
+        </div>
+        {selected.length === 0 && <p className={styles.emptyCart}>Your cart is empty. Add an event to get started.</p>}
+        {selected.map((event) => <div className={styles.cartItem} key={event.id}>
+          <div><strong>{event.title}</strong><p>{money.format((event.price ?? 0) / 100)} each</p></div>
+          <div className={styles.quantity}>
+            <button type="button" aria-label={`Remove one ticket for ${event.title}`} onClick={() => update(event, cart[event.id] - 1)}>−</button>
+            <span>{cart[event.id]}</span>
+            <button type="button" aria-label={`Add one ticket for ${event.title}`}
+              disabled={event.limit === null || cart[event.id] >= event.limit}
+              onClick={() => update(event, cart[event.id] + 1)}>+</button>
+            <button type="button" className={styles.remove} aria-label={`Remove ${event.title} from cart`}
+              onClick={() => update(event, 0)}>Remove</button>
+          </div>
+        </div>)}
+        {message && <p role="alert" className={styles.message}>{message}</p>}
+        <p className={styles.total}><span>Subtotal</span><strong>{money.format(total / 100)}</strong></p>
+        <p className={styles.note}>Taxes, if applicable, are calculated at checkout.</p>
+        <button type="button" className={styles.checkout}
+          disabled={!checkoutEnabled || selected.length === 0 || busy}
+          onClick={() => void checkout()}>
+          {!checkoutEnabled ? "Checkout coming soon" : busy ? "Starting checkout..." : "Test checkout"}
+        </button>
+        <p className={styles.note}>{checkoutEnabled
+          ? "Test mode only. No real payment will be collected. Availability is confirmed after payment."
+          : "Ticket availability is confirmed after payment."}</p>
+      </aside>
+    </div>
+  </div>;
+}

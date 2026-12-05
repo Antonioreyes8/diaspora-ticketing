@@ -94,18 +94,7 @@ export async function reconcileCapacityRefund(refundId: string, stripeRefundId: 
   refundId = refundId.toLowerCase();
   const db = getSupabaseAdmin();
   const refund = await loadCapacityRefund(db, refundId);
-  if (refund.stripe_refund_id !== null && refund.stripe_refund_id !== stripeRefundId) {
-    throw new Error("Stripe refund ID does not match the capacity refund.");
-  }
-  const { stripeRefund, paymentIntentId, status } = await verifyStripeRefund(getStripe(), stripeRefundId, {
-    id: refund.id,
-    paymentIntentId: refund.payment_intent_id,
-    amount: refund.amount,
-    currency: refund.currency,
-    metadataKey: "capacity_refund_id",
-    description: "capacity refund",
-    requireFullPayment: true,
-  });
+  const { stripeRefund, paymentIntentId, status } = await verifyCapacityRefund(refund, stripeRefundId);
   const { data: result, error: outcomeError } = await db.rpc("record_capacity_refund_outcome", {
     p_refund_id: refund.id,
     p_expected_version: refund.version,
@@ -114,6 +103,56 @@ export async function reconcileCapacityRefund(refundId: string, stripeRefundId: 
     p_amount: stripeRefund.amount,
     p_currency: stripeRefund.currency,
     p_stripe_status: status,
+  });
+  if (outcomeError) {
+    throw new Error("Could not record the capacity refund outcome; reconcile again.", { cause: outcomeError });
+  }
+  if (result !== "updated" && result !== "already_current") {
+    throw new Error("Unexpected capacity refund outcome result.");
+  }
+  return result;
+}
+
+async function verifyCapacityRefund(refund: CapacityRefund, stripeRefundId: string) {
+  if (refund.stripe_refund_id !== null && refund.stripe_refund_id !== stripeRefundId) {
+    throw new Error("Stripe refund ID does not match the capacity refund.");
+  }
+  return verifyStripeRefund(getStripe(), stripeRefundId, {
+    id: refund.id,
+    paymentIntentId: refund.payment_intent_id,
+    amount: refund.amount,
+    currency: refund.currency,
+    metadataKey: "capacity_refund_id",
+    description: "capacity refund",
+    requireFullPayment: true,
+  });
+}
+
+export async function adminReconcileCapacityRefund(orderId: string, refundId: string, stripeRefundId: string, actorId: string) {
+  if (![orderId, refundId, actorId].every((id) => uuidPattern.test(id))
+    || !/^re_[A-Za-z0-9_]+$/.test(stripeRefundId)) {
+    throw new Error("Invalid capacity refund reconciliation identifiers.");
+  }
+  orderId = orderId.toLowerCase();
+  refundId = refundId.toLowerCase();
+  const db = getSupabaseAdmin();
+  const { data: association, error } = await db.from("capacity_refunds")
+    .select("id, order_id").eq("id", refundId).maybeSingle();
+  if (error || !association || association.id !== refundId || association.order_id !== orderId) {
+    throw new Error("Capacity refund does not belong to the order.", { cause: error });
+  }
+  const refund = await loadCapacityRefund(db, refundId);
+  const { stripeRefund, paymentIntentId, status } = await verifyCapacityRefund(refund, stripeRefundId);
+  const { data: result, error: outcomeError } = await db.rpc("admin_reconcile_capacity_refund", {
+    p_order_id: orderId,
+    p_refund_id: refund.id,
+    p_expected_version: refund.version,
+    p_stripe_refund_id: stripeRefund.id,
+    p_payment_intent_id: paymentIntentId,
+    p_amount: stripeRefund.amount,
+    p_currency: stripeRefund.currency,
+    p_stripe_status: status,
+    p_actor_id: actorId.toLowerCase(),
   });
   if (outcomeError) {
     throw new Error("Could not record the capacity refund outcome; reconcile again.", { cause: outcomeError });

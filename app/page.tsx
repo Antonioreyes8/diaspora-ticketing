@@ -1,12 +1,12 @@
 import { Suspense } from "react";
 import { getUpcomingEvents } from "@/lib/events";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
+import TicketShop, { type ShopEvent } from "./ticket-shop";
 
 export default function Home() {
   return (
     <main>
-      <h1>Upcoming events</h1>
-      <Suspense fallback={<p>Loading events...</p>}>
+      <Suspense fallback={<p className="loading">Loading events...</p>}>
         <EventList />
       </Suspense>
     </main>
@@ -15,11 +15,13 @@ export default function Home() {
 
 async function EventList() {
   const events = await getUpcomingEvents();
-  if (events.length === 0) return <p>No upcoming events yet.</p>;
+  const checkoutEnabled = process.env.TEST_TICKET_CHECKOUT_ENABLED === "true"
+    && process.env.TEST_TICKET_FULFILLMENT_ENABLED === "true";
+  if (events.length === 0) return <TicketShop events={[]} checkoutEnabled={checkoutEnabled} />;
 
   const { data: sales, error } = await getSupabaseAdmin()
     .from("event_sales")
-    .select("event_id, price_usd_cents")
+    .select("event_id, price_usd_cents, max_tickets_per_order")
     .in("event_id", events.map((event) => event.id));
 
   if (error) {
@@ -27,19 +29,22 @@ async function EventList() {
     throw new Error("Could not load ticket prices");
   }
 
-  return (
-    <ul>
-      {events.map((event) => {
-        const sale = sales.find((item) => item.event_id === event.id);
-        const price = sale
-          ? new Intl.NumberFormat("en-US", {
-              style: "currency",
-              currency: "USD",
-            }).format(sale.price_usd_cents / 100)
-          : "Tickets not configured";
-
-        return <li key={event.id}>{event.title} — {price}</li>;
-      })}
-    </ul>
-  );
+  if (!Array.isArray(sales) || !sales.every((sale) =>
+    typeof sale.event_id === "number" && Number.isSafeInteger(sale.event_id) && sale.event_id > 0
+    && typeof sale.price_usd_cents === "number" && Number.isSafeInteger(sale.price_usd_cents) && sale.price_usd_cents > 0
+    && typeof sale.max_tickets_per_order === "number" && Number.isSafeInteger(sale.max_tickets_per_order)
+    && sale.max_tickets_per_order > 0)) {
+    throw new Error("Invalid ticket sales configuration");
+  }
+  const shopEvents: ShopEvent[] = events.map((event) => {
+    const sale = sales.find((item) => item.event_id === event.id);
+    const image = event.img ? new URL(event.img, process.env.MAIN_SITE_URL).toString() : null;
+    return {
+      id: event.id, title: event.title, date: event.event_date,
+      location: event.location, image, description: event.description ?? null,
+      price: sale?.price_usd_cents ?? null,
+      limit: sale?.max_tickets_per_order ?? null,
+    };
+  });
+  return <TicketShop events={shopEvents} checkoutEnabled={checkoutEnabled} />;
 }

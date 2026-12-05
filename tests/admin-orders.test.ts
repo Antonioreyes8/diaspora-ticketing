@@ -23,11 +23,13 @@ describe("internal admin orders", () => {
     or: vi.fn(),
     eq: vi.fn(),
     gt: vi.fn(),
+    in: vi.fn(),
     then: (resolve: (value: { data: unknown[] | null; error: { message: string } | null }) => void) =>
       resolve({ data: [], error: null }),
   };
   const from = vi.fn();
   const refunds = { select: vi.fn(), in: vi.fn() };
+  const notifications = { select: vi.fn(), in: vi.fn() };
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -38,10 +40,14 @@ describe("internal admin orders", () => {
     query.or.mockReturnValue(query);
     query.eq.mockReturnValue(query);
     query.gt.mockReturnValue(query);
+    query.in.mockReturnValue(query);
     query.then = (resolve) => resolve({ data: [], error: null });
     refunds.select.mockReturnValue(refunds);
     refunds.in.mockResolvedValue({ data: [], error: null });
-    from.mockImplementation((table: string) => table === "capacity_refunds" ? refunds : query);
+    notifications.select.mockReturnValue(notifications);
+    notifications.in.mockResolvedValue({ data: [], error: null });
+    from.mockImplementation((table: string) => table === "capacity_refunds" ? refunds
+      : table === "sold_out_notifications" ? notifications : query);
     mocks.getSupabaseAdmin.mockReturnValue({ from });
   });
 
@@ -95,6 +101,14 @@ describe("internal admin orders", () => {
     expect(query.limit).toHaveBeenCalledWith(26);
   });
 
+  it("filters unresolved ticket emails before pagination", async () => {
+    const url = "https://ticketing.example/api/internal/admin/orders?attention=email";
+    const response = await GET(new Request(url, { headers: { authorization: `Bearer ${token}` } }));
+    expect(await response.json()).toEqual({ orders: [], nextCursor: null, filter: "email" });
+    expect(query.eq).toHaveBeenCalledWith("status", "fulfilled");
+    expect(query.in).toHaveBeenCalledWith("ticket_email_status", ["pending", "failed", "unknown"]);
+  });
+
   it("rejects unknown order filters without querying", async () => {
     const url = "https://ticketing.example/api/internal/admin/orders?attention=other";
     expect((await GET(new Request(url, { headers: { authorization: `Bearer ${token}` } }))).status).toBe(400);
@@ -117,13 +131,25 @@ describe("internal admin orders", () => {
       data: [{ order_id: id, status: "pending", stripe_status: "requires_action" }],
       error: null,
     });
+    notifications.in.mockResolvedValue({ data: [{ order_id: id, status: "unknown" }], error: null });
     const response = await GET(request(`Bearer ${token}`));
     expect(await response.json()).toEqual({
-      orders: [{ id, created_at: createdAt, capacity_refund: { status: "pending", stripe_status: "requires_action" } }],
+      orders: [{ id, created_at: createdAt, capacity_refund: { status: "pending", stripe_status: "requires_action" }, sold_out_notification_status: "unknown" }],
       nextCursor: null,
     });
+
     expect(refunds.select).toHaveBeenCalledWith("order_id, status, stripe_status");
     expect(refunds.in).toHaveBeenCalledWith("order_id", [id]);
+  });
+
+  it("reports notification lookup failure instead of implying no notice exists", async () => {
+    query.then = (resolve) => resolve({
+      data: [{ id: "00000000-0000-0000-0000-000000000001", created_at: createdAt }], error: null,
+    });
+    notifications.in.mockResolvedValue({ data: null, error: { message: "database unavailable" } });
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect((await GET(request(`Bearer ${token}`))).status).toBe(500);
+    log.mockRestore();
   });
 
   it("reports refund lookup failures instead of implying no refund exists", async () => {

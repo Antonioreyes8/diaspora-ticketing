@@ -16,6 +16,8 @@ vi.mock("@/lib/events", () => ({
 }));
 
 import { createTestTicketCheckout } from "@/lib/create-test-ticket-checkout";
+import { POST as startCheckout } from "@/app/api/checkout/route";
+import { processTestTicketPayment } from "@/lib/process-test-ticket-payment";
 import { verifyTicketCheckout } from "@/lib/verify-ticket-checkout";
 import {
   findCapacityRefundCandidates,
@@ -55,7 +57,7 @@ describe("simulated checkout creation and verification", () => {
     vi.clearAllMocks();
     rpc.mockReset();
     vi.spyOn(Date, "now").mockReturnValue(1800000000000);
-    vi.stubEnv("MAIN_SITE_URL", "https://example.invalid");
+    vi.stubEnv("TICKETING_SITE_URL", "https://ticketing.example.invalid");
     bound = null;
     storedRequest = null;
     createParams = null;
@@ -183,6 +185,96 @@ describe("simulated checkout creation and verification", () => {
   afterEach(() => {
     vi.restoreAllMocks();
     vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  });
+
+  it("starts and retries checkout, then fulfills and sends tickets only once on duplicate delivery", async () => {
+    vi.stubEnv("TEST_TICKET_CHECKOUT_ENABLED", "true");
+    vi.stubEnv("TEST_TICKET_FULFILLMENT_ENABLED", "true");
+    vi.stubEnv("RESEND_API_KEY", "test-key");
+    vi.stubEnv("RESEND_FROM_EMAIL", "Tickets <tickets@example.invalid>");
+    const fetchMock = vi.fn().mockResolvedValue(Response.json({ id: "email-id" }));
+    vi.stubGlobal("fetch", fetchMock);
+    rpc.mockResolvedValue({ data: attemptId, error: null });
+    const body = { requestId: "00000000-0000-4000-8000-000000000001", items: [
+      { event_id: 3, quantity: 2 }, { event_id: 4, quantity: 1 },
+    ] };
+    const request = () => new Request("https://tickets.example.invalid/api/checkout", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    });
+    expect((await startCheckout(request())).status).toBe(200);
+    expect((await startCheckout(request())).status).toBe(200);
+    expect(stripeObjectsCreated).toBe(1);
+    completed = true;
+
+    const orderId = "00000000-0000-4000-8000-000000000002";
+    let order: { id: string; checkout_session_id: string; status: string; user_email: string; quantity: number; ticket_email_status: string } | null = null;
+    let emailReserved = false;
+    const ticketRows = [3, 3, 4].map((project_id, index) => ({
+      project_id, ticket_code: `TKT-${index}`, qr_token: `token-${index}`,
+      first_name: "Test", last_name: "Buyer", order_ticket_number: index + 1, status: "issued",
+    }));
+    rpc.mockImplementation(async (name: string) => {
+      if (name === "fulfill_checkout_attempt") {
+        order = { id: orderId, checkout_session_id: sessionId, status: "fulfilled",
+          user_email: "buyer@example.invalid", quantity: 3, ticket_email_status: "pending" };
+        return { data: "fulfilled", error: null };
+      }
+      if (name === "reserve_ticket_email_attempt") {
+        if (emailReserved) return { data: "already_exists", error: null };
+        emailReserved = true;
+        return { data: "created", error: null };
+      }
+      if (name === "record_ticket_email_attempt_result") {
+        if (order) order.ticket_email_status = "accepted";
+        return { data: "updated", error: null };
+      }
+      throw new Error(`Unexpected RPC: ${name}`);
+    });
+    mocks.getSupabaseAdmin.mockReturnValue({
+      rpc,
+      from: (table: string) => {
+        if (table === "checkout_attempts") return {
+          select: () => ({ eq: () => ({
+            single: async () => ({ data: { id: attemptId, stripe_checkout_session_id: bound }, error: null }),
+            maybeSingle: async () => ({ data: { id: attemptId, stripe_checkout_session_id: bound }, error: null }),
+          }) }),
+          update: () => ({ eq: () => ({ is: () => ({ select: () => ({
+            maybeSingle: async () => ({ data: null, error: null }),
+          }) }) }) }),
+        };
+        if (table === "checkout_attempt_items") return {
+          select: () => ({ eq: () => ({ order: () => ({ limit: async () => ({ data: items, error: null }) }) }) }),
+        };
+        if (table === "ticket_orders") return {
+          select: () => ({ eq: () => ({
+            maybeSingle: async () => ({ data: order, error: null }),
+            single: async () => ({ data: order, error: null }),
+          }) }),
+        };
+        if (table === "ticket_email_attempts") return {
+          select: () => ({ eq: () => ({ maybeSingle: async () => ({
+            data: emailReserved ? { id: orderId, status: "accepted" } : null, error: null,
+          }) }) }),
+        };
+        if (table === "tickets") {
+          let after = 0;
+          const query = {
+            gt: (_column: string, value: number) => { after = value; return query; },
+            order: () => ({ limit: async () => ({ data: ticketRows.filter((ticket) => ticket.order_ticket_number > after), error: null }) }),
+          };
+          return { select: () => ({ eq: () => query }) };
+        }
+        throw new Error(`Unexpected table: ${table}`);
+      },
+    });
+    await processTestTicketPayment(attemptId, sessionId, "evt_test_first");
+    await processTestTicketPayment(attemptId, sessionId, "evt_test_duplicate");
+    expect(rpc.mock.calls.filter(([name]) => name === "fulfill_checkout_attempt")).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const sent = JSON.parse(fetchMock.mock.calls[0][1].body);
+    expect(sent.to).toEqual(["buyer@example.invalid"]);
+    expect(sent.attachments).toHaveLength(3);
   });
 
   it("recovers lost Stripe and binding responses before verifying a discounted payment", async () => {

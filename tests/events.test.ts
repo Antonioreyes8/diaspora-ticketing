@@ -58,7 +58,7 @@ describe("main-site event lookup", () => {
   it("loads upcoming event summaries and rejects malformed data", async () => {
     fetchMock.mockResolvedValueOnce(Response.json({ events: [event] }));
     await expect(getUpcomingEvents()).resolves.toEqual([event]);
-    fetchMock.mockResolvedValueOnce(Response.json({ events: [{ id: 3 }] }));
+    fetchMock.mockResolvedValueOnce(Response.json({ events: [{ ...event, event_date: "invalid" }] }));
     await expect(getUpcomingEvents()).rejects.toThrow("Invalid events response");
   });
 

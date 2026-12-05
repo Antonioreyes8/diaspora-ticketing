@@ -16,6 +16,12 @@ type CheckoutRequest = {
   items: RequestItem[];
 };
 
+export class CheckoutExpiredError extends Error {
+  constructor() {
+    super("The checkout session expired.");
+  }
+}
+
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -89,21 +95,23 @@ export async function createTestTicketCheckout(attemptId: string) {
   let stored = await loadRequest();
   if (stored === undefined || stored === null) {
     if (attempt.stripe_checkout_session_id) throw new Error("Bound checkout has no stored request.");
-    const site = process.env.MAIN_SITE_URL;
-    if (!site) throw new Error("Missing MAIN_SITE_URL");
+    const site = process.env.TICKETING_SITE_URL;
+    if (!site) throw new Error("Missing TICKETING_SITE_URL");
     const base = new URL(site);
-    if (base.username || base.password
+    if (base.username || base.password || base.pathname !== "/" || base.search || base.hash
       || (base.protocol !== "https:" && !(base.protocol === "http:" && base.hostname === "localhost"))) {
-      throw new Error("Invalid MAIN_SITE_URL.");
+      throw new Error("Invalid TICKETING_SITE_URL.");
     }
-    const slug = events[0].slug;
-    if (!slug || slug === "." || slug === "..") throw new Error("Event is missing a checkout URL.");
-    const eventUrl = new URL(`/tickets/${encodeURIComponent(slug)}`, base).toString();
+    const now = Math.floor(Date.now() / 1000);
+    const expiresAt = Math.min(now + 23 * 60 * 60, ...events.map((event) => Math.floor(Date.parse(event.event_date) / 1000)));
+    if (!Number.isSafeInteger(expiresAt) || expiresAt <= now + 31 * 60) {
+      throw new Error("One or more events start too soon to create a checkout.");
+    }
     const request: CheckoutRequest = {
       version: 1,
-      expires_at: Math.floor(Date.now() / 1000) + 23 * 60 * 60,
-      success_url: `${eventUrl}?ticket=success&session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: `${eventUrl}?ticket=cancelled`,
+      expires_at: expiresAt,
+      success_url: `${base.origin}/checkout/success?session_id={CHECKOUT_SESSION_ID}`,
+      cancel_url: `${base.origin}/?checkout=cancelled`,
       items: events.map((event) => {
         const item = items.get(event.id);
         if (!item) throw new Error("Event does not match checkout items.");
@@ -141,8 +149,11 @@ export async function createTestTicketCheckout(attemptId: string) {
   await bindTicketCheckoutSession(attemptId, sessionId);
   const current = await stripe.checkout.sessions.retrieve(sessionId);
   if (current.id !== sessionId || current.livemode !== false || current.mode !== "payment"
-    || current.metadata?.ticket_checkout_attempt_id !== attemptId || current.client_reference_id !== attemptId
-    || current.status !== "open" || !current.url) {
+    || current.metadata?.ticket_checkout_attempt_id !== attemptId || current.client_reference_id !== attemptId) {
+    throw new Error("The bound test checkout session does not match.");
+  }
+  if (current.status === "expired") throw new CheckoutExpiredError();
+  if (current.status !== "open" || !current.url) {
     throw new Error("The bound test checkout session is not open.");
   }
   return { sessionId, checkoutUrl: current.url };

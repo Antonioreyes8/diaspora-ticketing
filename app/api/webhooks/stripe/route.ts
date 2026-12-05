@@ -1,5 +1,9 @@
 import Stripe from "stripe";
+import { uuidPattern } from "@/lib/admin-api";
+import { reconcileCapacityRefund } from "@/lib/capacity-refunds";
+import { processTestTicketPayment } from "@/lib/process-test-ticket-payment";
 import { getStripe } from "@/lib/stripe";
+import { reconcileTicketRefund } from "@/lib/ticket-refunds";
 
 export async function POST(request: Request) {
   const signature = request.headers.get("stripe-signature");
@@ -45,25 +49,57 @@ export async function POST(request: Request) {
     event.type === "checkout.session.completed" ||
     event.type === "checkout.session.async_payment_succeeded"
   ) {
-    console.error("Stripe ticket fulfillment is not enabled");
-    return Response.json(
-      { error: "Ticket fulfillment is not enabled" },
-      { status: 503 },
-    );
+    if (process.env.TEST_TICKET_FULFILLMENT_ENABLED !== "true") {
+      console.error("Stripe ticket fulfillment is not enabled");
+      return Response.json({ error: "Ticket fulfillment is not enabled" }, { status: 503 });
+    }
+    const session = event.data.object;
+    const attemptId = session.metadata?.ticket_checkout_attempt_id;
+    if (session.mode !== "payment" || !attemptId) {
+      console.error("Invalid test checkout event");
+      return Response.json({ error: "Invalid checkout event" }, { status: 400 });
+    }
+    try {
+      await processTestTicketPayment(attemptId, session.id, event.id);
+      return Response.json({ received: true });
+    } catch (error) {
+      console.error("Could not process test ticket payment", error);
+      return Response.json({ error: "Ticket processing is temporarily unavailable" }, { status: 503 });
+    }
   }
 
   if (
     event.type === "refund.created" ||
     event.type === "refund.updated" ||
-    event.type === "refund.failed" ||
-    event.type === "charge.refunded" ||
-    event.type === "charge.refund.updated"
+    event.type === "refund.failed"
   ) {
-    console.error("Stripe refund processing is not enabled");
-    return Response.json(
-      { error: "Refund processing is not enabled" },
-      { status: 503 },
-    );
+    if (process.env.TEST_TICKET_FULFILLMENT_ENABLED !== "true") {
+      return Response.json({ error: "Refund processing is not enabled" }, { status: 503 });
+    }
+    try {
+      const refundId = event.data.object.id;
+      if (!/^re_[A-Za-z0-9_]+$/.test(refundId)) throw new Error("Invalid refund ID.");
+      const current = await stripe.refunds.retrieve(refundId);
+      if (current.id !== refundId) throw new Error("Invalid Stripe refund.");
+      const capacityId = current.metadata?.capacity_refund_id;
+      const ticketId = current.metadata?.ticket_refund_id;
+      if (capacityId && !ticketId && uuidPattern.test(capacityId)) {
+        await reconcileCapacityRefund(capacityId, refundId);
+      } else if (ticketId && !capacityId && uuidPattern.test(ticketId)) {
+        await reconcileTicketRefund(ticketId, refundId);
+      } else {
+        throw new Error("Refund is not linked to exactly one ticketing reservation.");
+      }
+      return Response.json({ received: true });
+    } catch (error) {
+      console.error("Could not reconcile Stripe refund event", error);
+      return Response.json({ error: "Refund reconciliation is temporarily unavailable" }, { status: 503 });
+    }
+  }
+
+  if (event.type === "charge.refunded" || event.type === "charge.refund.updated") {
+    console.error("Stripe charge refund processing is not enabled");
+    return Response.json({ error: "Refund processing is not enabled" }, { status: 503 });
   }
 
   return Response.json({ received: true });

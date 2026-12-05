@@ -43,7 +43,7 @@ describe("test checkout session creation", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     vi.spyOn(Date, "now").mockReturnValue(now);
-    vi.stubEnv("MAIN_SITE_URL", "https://example.invalid");
+    vi.stubEnv("TICKETING_SITE_URL", "https://ticketing.example.invalid");
     saved = null;
     bound = null;
     insertError = null;
@@ -96,7 +96,7 @@ describe("test checkout session creation", () => {
     expect(create).toHaveBeenCalledWith(expect.objectContaining({
       client_reference_id: attemptId,
       metadata: { ticket_checkout_attempt_id: attemptId },
-      success_url: "https://example.invalid/tickets/event-3?ticket=success&session_id={CHECKOUT_SESSION_ID}",
+      success_url: "https://ticketing.example.invalid/checkout/success?session_id={CHECKOUT_SESSION_ID}",
       line_items: [
         expect.objectContaining({ price_data: expect.objectContaining({
           unit_amount: 2500, product_data: expect.objectContaining({ metadata: { ticket_event_id: "3" } }),
@@ -167,11 +167,33 @@ describe("test checkout session creation", () => {
     await expect(createTestTicketCheckout(attemptId)).rejects.toThrow("not open");
   });
 
+  it("distinguishes a verified expired session from other checkout errors", async () => {
+    retrieve.mockResolvedValueOnce({ ...session, status: "expired", url: null });
+    await expect(createTestTicketCheckout(attemptId)).rejects.toThrow("checkout session expired");
+  });
+
   it("does not create sessions for unavailable events", async () => {
     mocks.isEventUpcoming.mockReturnValue(false);
     await expect(createTestTicketCheckout(attemptId)).rejects.toThrow("no longer available");
     expect(create).not.toHaveBeenCalled();
     expect(saved).toBeNull();
+  });
+
+  it("expires checkout no later than the earliest event and refuses events starting too soon", async () => {
+    mocks.getCurrentEvent.mockImplementation(async (id: number) => ({
+      id, title: `Event ${id}`, slug: null, img: null,
+      event_date: new Date(now + (id === 3 ? 2 : 3) * 60 * 60 * 1000).toISOString(), location: null,
+    }));
+    await createTestTicketCheckout(attemptId);
+    expect(create.mock.calls[0][0].expires_at).toBe(now / 1000 + 2 * 60 * 60);
+    saved = null;
+    bound = null;
+    mocks.getCurrentEvent.mockImplementation(async (id: number) => ({
+      id, title: `Event ${id}`, slug: null, img: null,
+      event_date: new Date(now + 30 * 60 * 1000).toISOString(), location: null,
+    }));
+    await expect(createTestTicketCheckout(attemptId)).rejects.toThrow("start too soon");
+    expect(create).toHaveBeenCalledTimes(1);
   });
 
   it("rejects malformed or mismatched stored requests", async () => {

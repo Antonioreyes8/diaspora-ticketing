@@ -47,8 +47,8 @@ Sales configurations referenced by orders or tickets cannot be deleted.
 
 Ticket email status fields record the latest attempt, not a delivery history.
 `accepted` means the email provider accepted the request, not that delivery was
-confirmed. `unknown` means the outcome needs review. Email sending, status
-processing, delivery tracking, and admin retries are not connected yet.
+confirmed. `unknown` means the outcome needs review. Delivery tracking is not
+connected yet.
 The email-attempt ledger records each initial or admin-requested attempt and
 its status history. It allows only one unresolved attempt per order and blocks
 new attempts while an outcome is unknown. A duplicate reservation returns
@@ -82,29 +82,39 @@ permission to retrieve emails, not just send them. A missing record or an inconc
 event never proves failure, so those attempts remain blocked. The database
 function trusts the server to verify the provider and is not an admin API.
 This confirms provider acceptance, not delivery, and records the reconciliation
-time as the order's email sent timestamp. The sender is not invoked yet. Admins
+time as the order's email sent timestamp. Admins
 can search paginated Resend records from the ticket
 dashboard for recipient-matching candidate IDs, but these may belong to other
 emails; admins can verify a candidate against Resend before the attempt is
 updated. Successful admin verifications record the authenticated actor in the
 ticketing database. Search and verification use a read-capable Resend key and
-do not send emails. No match is not proof of failure. Admin retries and delivery
-tracking are not implemented.
+do not send emails. No match is not proof of failure. A superadmin may retry a
+confirmed failed attempt for a fulfilled order with no previous accepted email.
+The server re-verifies the test checkout before sending; pending or unknown
+attempts block a retry. The retry stores the authenticated actor, and a lost
+response must be reviewed before another attempt. Delivery tracking remains
+unimplemented.
 The order list also displays sold-out refund statuses, including unresolved
 and failed refunds. A separate read-only, paginated queue lists paid sold-out
 orders until their full refund succeeds. The queue is loaded when an admin opens
-it; it does not send automatic alerts. An expanded order with a refund
+it. A second queue lists fulfilled orders
+with pending, failed, or unknown ticket email outcomes. An expanded order with a refund
 reservation can search paginated Stripe test-mode refunds for possible matching
 IDs. Candidates are not verified outcomes, and no match does not prove a refund
 was not sent or cannot arrive later. Search is read-only and requires Stripe
-read access; it does not create, reconcile, or retry refunds. Refund actions
-remain unavailable.
-The disconnected `admin_reconcile_capacity_refund` database function records
-the admin actor and verified Stripe outcome atomically with the refund update,
-including repeat verifications. It does not contact Stripe itself: a future
-server action must verify the refund and authenticate the actor before calling
-it. Failed verifications are not recorded by this function. Do not retry an
-ambiguous refund merely because a search found no candidates.
+read access. An admin can verify a candidate; the service checks Stripe and
+records the result and authenticated actor atomically. Verification does not
+create or retry a refund. Failed verifications are not recorded by the audit
+function. Do not retry an ambiguous refund merely because a search found no
+candidates.
+
+A daily Vercel cron checks unresolved email, sold-out notice, sold-out refund,
+and individual-refund records older than one hour. If any exist, it sends a
+count-only email to `TICKETING_MONITORING_EMAIL` through Resend. Configure that
+address, `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, and a random `CRON_SECRET` of
+at least 32 characters in Vercel. Vercel sends the secret to the cron endpoint
+automatically. Monitoring failures appear in Vercel logs; this daily check is
+not an outage monitor and is not immediate.
 After applying its migration, run the rollback-only test:
 
 ```bash
@@ -126,19 +136,23 @@ After applying the migration, run its rollback-only test:
 
 ```bash
 npx supabase db query --remote --file supabase/tests/ticket_email_attempts.sql
+npx supabase db query --remote --file supabase/tests/failed_ticket_email_retry.sql
 ```
 
-The test-mode Stripe webhook at `/api/webhooks/stripe` verifies signatures but
-intentionally returns 503 for payment and refund events until their processing
-is connected. Stripe retries are time-limited, so this is not a substitute for
-reconciliation. Do not enable checkout or point a production webhook at this
-endpoint.
+The test-mode Stripe webhook at `/api/webhooks/stripe` verifies signatures.
+Payment fulfillment is disabled unless `TEST_TICKET_FULFILLMENT_ENABLED=true`.
+When enabled, refund events reconcile the current Stripe refund only if it
+matches exactly one ticketing reservation; unlinked refunds and charge refund
+events return 503 for manual investigation. Stripe retries are time-limited, so
+this is not a substitute for monitoring and reconciliation. Do not enable
+checkout or point a production webhook at this endpoint until recovery and
+test-mode end-to-end validation are complete.
 
 Checkout attempt tables store sales details such as event IDs, quantities,
 prices, and per-event limits; they do not store event titles or dates. The
 server must create these records from trusted ticketing data before contacting
-Stripe. RLS is enabled with no client access policies. Checkout and automatic
-cleanup of abandoned attempts are not implemented yet.
+Stripe. RLS is enabled with no client access policies. Automatic cleanup of
+abandoned attempts is not implemented.
 The server-only event lookup fetches current visible event details from the main
 site without caching. Past events can still be fetched for emails; checkout
 must separately reject events that are no longer upcoming. If the main site
@@ -167,76 +181,90 @@ discounted total, buyer details and (when applicable) a fully received,
 undisputed and unrefunded payment.
 It requires the session's metadata `ticket_checkout_attempt_id` and client
 reference to equal the attempt ID, and each line item's Stripe product metadata
-`ticket_event_id` to contain the event ID. The future session-creation code
-must establish this contract and durably bind the session before redirecting.
-This helper only verifies; it does not issue tickets, refund, send emails, or
-handle webhooks. Checkout remains disabled.
+`ticket_event_id` to contain the event ID. The test checkout creation helper
+establishes this contract and binds the session before redirecting.
+This helper only verifies; it does not itself issue tickets, refund, send emails,
+or handle webhooks. Checkout is disabled by default.
 Verification is a point-in-time check; the eventual fulfillment and refund
 integration must coordinate concurrent or external Stripe refunds and disputes.
 
 When fulfillment finds an event sold out, it issues no tickets for the order.
-The disconnected `reserve_capacity_refund` function records one order-level
+The `reserve_capacity_refund` function records one order-level
 reservation for the entire paid total, including discounts; repeated calls
-return the same reservation. A zero-total order needs no refund. This is only
-a ledger foundation: it does not initiate a Stripe refund, reconcile outcomes,
-notify customers, or enable checkout. External refunds and ambiguous Stripe
+return the same reservation. A zero-total order needs no refund. Sold-out
+buyers receive a separate notification, whether or not payment was collected;
+the notification does not claim that a refund has succeeded. Its outcome is
+visible on the order and is never automatically resent after an ambiguous
+response. A superadmin can retry a confirmed failed notice; the attempt and
+actor are recorded. Pending and unknown notices require operator review and
+cannot be retried through this action.
+External refunds and ambiguous Stripe
 responses must be reconciled before any retry or replacement.
-After applying its migration, run the rollback-only test:
+After applying the refund migrations and `20261205127000_retry_sold_out_notification.sql`,
+run the rollback-only tests:
 
 ```bash
 npx supabase db query --remote --file supabase/tests/capacity_refund_reservation.sql
 npx supabase db query --remote --file supabase/tests/capacity_refund_outcomes.sql
 npx supabase db query --remote --file supabase/tests/capacity_refund_claim.sql
+npx supabase db query --remote --file supabase/tests/sold_out_notifications.sql
 ```
 
 `record_capacity_refund_outcome` records a trusted server's verified Stripe
 result with version checking. A successful refund marks the order refunded;
 if that refund later becomes unresolved or fails, the order returns to
-`capacity_exceeded`. This function does not verify Stripe itself. Its future
-caller must retrieve the current refund from Stripe, verify its metadata,
+`capacity_exceeded`. This function does not verify Stripe itself. Its caller
+must retrieve the current refund from Stripe, verify its metadata,
 payment, amount, currency and test/live mode, and handle version conflicts.
-The disconnected `reconcileCapacityRefund` helper performs these checks in
+The `reconcileCapacityRefund` helper performs these checks in
 test mode using the refund's `capacity_refund_id` metadata and records the
 result with the version read before contacting Stripe. Stripe status may
-change after verification; the eventual integration must reconcile again,
+change after verification; refund events reconcile again,
 handle version conflicts, and monitor unresolved or failed refunds.
-`startTestCapacityRefund` is a disconnected test-mode helper. It checks the
+`startTestCapacityRefund` is a test-mode helper. It checks the
 full payment, charge and absence of existing Stripe refunds, then atomically
 claims the reservation before sending one full-refund request. Claiming marks
 the outcome `unknown` before Stripe is contacted; a crash or lost response
 therefore blocks another attempt even if no request was actually sent. The
 helper does not automatically retry, including after a failure or cancellation.
-The disconnected `findCapacityRefundCandidates` helper searches paginated
+The `findCapacityRefundCandidates` helper searches paginated
 test-mode Stripe refunds for matching reservation metadata, payment and amount.
 Candidates must be independently verified by `reconcileCapacityRefund`; search
 does not update the database. A missing match does not prove that no refund
 exists or that a delayed request cannot arrive. Safely resolving an abandoned
 claim still requires an operator workflow.
-Automatic processing, recovery monitoring and customer notification remain
-disconnected.
+Test-mode payment processing invokes this helper when a sold-out order has a
+new reservation. Recovery monitoring remains incomplete.
 
-The disconnected `bindTicketCheckoutSession` helper checks that a Stripe
+The `bindTicketCheckoutSession` helper checks that a Stripe
 test-mode payment session identifies the attempt, then binds it only if the
 attempt is unbound. Retrying the same binding is safe; a different session
 cannot replace it. The database's unique constraint prevents the same session
 from being bound to two attempts. This checks the association, not the payment
 or line items; fulfillment still requires full verification.
 
-The disconnected `createTestTicketCheckout` helper stores a versioned request
+The `createTestTicketCheckout` helper stores a versioned request
 before contacting Stripe, uses an attempt-specific idempotency key, and binds
 the resulting test session before returning its URL. Retries reuse the stored
 event names, prices, URLs and expiry even if event details change. Keep the
-version 1 Stripe parameters unchanged for existing requests. Sessions expire
-23 hours after request preparation; an unbound request with 31 minutes or less
-remaining is not retried and requires manual reconciliation. Stripe may also
+version 1 Stripe parameters unchanged for existing requests. New sessions expire
+at the earlier of 23 hours after request preparation or the earliest event start;
+events starting within 31 minutes cannot start checkout. An unbound request with 31 minutes or less
+remaining is not retried and requires manual reconciliation. A bound session
+that Stripe confirms has expired can be replaced by starting a new checkout.
+Stripe may also
 cache an error for an idempotency key; do not replace the request or blindly
 create a new session. Event availability is checked when the helper runs, but
-an open session is not automatically expired when an event starts or becomes
-unavailable. Resolve that limitation before enabling checkout. This helper
-does not issue tickets, process refunds, send emails, or expose an endpoint.
-`tests/checkout-flow.test.ts` exercises creation, binding and verification
-together against simulated Stripe and database responses, including lost
-responses, concurrent requests, and recovery of a sold-out order's full refund.
+an open session is not automatically expired if an event is rescheduled or
+removed after checkout begins. Resolve that limitation before enabling checkout. The checkout
+endpoint requires both `TEST_TICKET_CHECKOUT_ENABLED=true` and
+`TEST_TICKET_FULFILLMENT_ENABLED=true`, plus `TICKETING_SITE_URL` for return
+URLs. Keep these flags disabled until recovery and real test-mode validation
+are complete.
+`tests/checkout-flow.test.ts` exercises checkout start, retry, binding,
+verification, fulfillment, email and duplicate delivery against simulated
+Stripe, database and email responses. It also covers lost responses, concurrent
+requests, and recovery of a sold-out order's full refund.
 The SQL tests separately exercise actual database functions. These do not replace
 a real Stripe test-mode checkout before launch.
 
@@ -244,6 +272,7 @@ After applying the test checkout request migration, run its rollback-only test:
 
 ```bash
 npx supabase db query --remote --file supabase/tests/test_checkout_requests.sql
+npx supabase db query --remote --file supabase/tests/ticket_checkout_start.sql
 ```
 
 After applying its migration, test it with:
@@ -263,14 +292,19 @@ reservation; an already checked-in or refunded ticket may be selected.
 Only the trusted server may invoke the function, and it must authenticate the
 admin before doing so. Historical orders are intended to be view-only.
 
-This is a database foundation only: it does not contact Stripe or provide an
-admin interface. The outcome function changes ticket states when invoked by a
-trusted server, but it is not connected yet. The future integration must reconcile
-Stripe's actual refundable balance, use the same idempotency key with Stripe,
-record every outcome and status event, preserve check-in history, and handle
-unknown outcomes before releasing reserved amounts. Changes to counted ticket
-statuses must follow the event-sales locking rule above. Do not use the
-reservation function to process real refunds until that integration is complete.
+Superadmins can submit a test-mode individual ticket refund with an explicit
+amount. The server verifies the test payment and reconciles existing Stripe
+refunds against the ledger before atomically claiming and sending the request.
+The checkout must be test mode, and `TEST_TICKET_FULFILLMENT_ENABLED=true`.
+A successful refund invalidates the ticket, even for a partial amount. Only
+one refund request is allowed per ticket; failed and ambiguous outcomes require
+review, not a new request. An unclaimed `reserved` request can be continued by
+its original admin using the same request ID and amount. Other refunds on the
+order must be resolved first. Admins can search Stripe for candidates and
+verify an existing ticket refund; successful verification records the actor
+and outcome. A missing candidate does not prove that a refund was never sent.
+External refunds, disputes, concurrent external changes and monitoring still
+require operator coordination; do not use this flow for live payments.
 `record_ticket_refund_outcome` records refund details supplied by a trusted
 server, checks their payment, amount, currency and expected version, and updates
 the ticket and history transactionally. It does not verify Stripe itself. A
@@ -279,33 +313,63 @@ unresolved or failed state restores the ticket even when the event is full or
 another refund for that ticket has succeeded. A checked-in ticket returns to
 its checked-in state. The over-capacity event will not accept new sales.
 `requires_action` is recorded as pending with its Stripe status preserved.
-The eventual caller must verify the Stripe account, test/live mode, and the
+The caller must verify the Stripe account, test/live mode, and the
 refund's request-ID metadata before linking it to a reservation. It must fetch
 the current refund from Stripe, serialize reconciliation for each refund, and
 retry after a version conflict; webhook events alone can arrive out of order.
-External Stripe refunds also require reconciliation. Outcome processing is not
-connected and admin alerts are not implemented.
+External Stripe refunds also require reconciliation; unlinked external refunds
+are not included in the daily alert.
 
 For read-only admin order access, the ticketing service exposes
 `/api/internal/admin/orders`. It requires `TICKETING_ADMIN_API_TOKEN`, a
 server-only shared token of at least 32 characters. Generate a random 32-byte
 token and set the same value in both services; never expose or commit it. The
 main site authenticates the admin before calling these endpoints. Responses are
-uncached and cursor-paginated. Ticket details omit QR tokens. They list new
-ticketing orders only; they do not migrate historical orders or enable admin
-actions.
+uncached and cursor-paginated. Ticket details omit QR tokens.
+
+Historical orders can be copied into an isolated, view-only archive after
+applying `20261205128000_archive_historical_orders.sql`. The archive retains
+the original order and ticket records, including sensitive ticket tokens;
+only the server role can access it, and the admin API does not expose tokens or
+payment IDs. It does not create active tickets or change inventory, payments,
+or the original database. The import is repeatable by source order ID. Run it
+again after the old checkout stops accepting orders to capture final changes.
+
+For the import, create a local ignored `.env.history.local` containing
+`MAIN_SITE_SUPABASE_URL`, `MAIN_SITE_SUPABASE_SERVICE_ROLE_KEY`,
+`TICKETING_SUPABASE_URL`, and `TICKETING_SUPABASE_SECRET_KEY` for the two
+different projects. Never commit or share this file. Preview the counts first,
+then run the import:
+
+```bash
+node --env-file=.env.history.local scripts/archive-historical-orders.mjs
+node --env-file=.env.history.local scripts/archive-historical-orders.mjs --apply
+```
+
+The script stops if tickets have no associated order or a database request
+fails, and checks the total ticket count. A failed import may have written
+some orders; rerun it after resolving the error. It reports counts, not customer
+data. Importing while old orders are still changing is a snapshot, not an
+ongoing synchronization. Run the
+rollback-only database test after applying the archive migration:
+
+```bash
+npx supabase db query --remote --file supabase/tests/historical_ticket_orders.sql
+```
 
 The server-only `reconcileTicketRefund` helper fetches a refund from the
 configured test Stripe account and checks its `ticket_refund_id` metadata,
 payment, amount, currency and test mode before recording it with the version
 read before the Stripe request. Errors and version conflicts are surfaced to
-the caller. Nothing calls this helper yet; the eventual integration must
-coordinate reconciliation and handle retries and external refunds.
-After applying its migration, run the rollback-only test:
+the caller. The test webhook invokes it for linked refund events; external
+refunds, monitoring, and recovery still require operator handling.
+After applying `20261205125000_claim_ticket_refund.sql` and
+`20261205126000_audit_ticket_refund_reconciliation.sql`, run the rollback-only tests:
 
 ```bash
 npx supabase db query --remote --file supabase/tests/ticket_refund_ledger.sql
 npx supabase db query --remote --file supabase/tests/ticket_refund_outcomes.sql
+npx supabase db query --remote --file supabase/tests/ticket_refund_claim.sql
 ```
 
 The optional [`event_sales.sql`](./supabase/test-data/event_sales.sql) test-data
