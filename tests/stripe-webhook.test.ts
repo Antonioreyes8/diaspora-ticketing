@@ -2,10 +2,13 @@ import Stripe from "stripe";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
-const mocks = vi.hoisted(() => ({ process: vi.fn(), capacity: vi.fn(), ticket: vi.fn(), retrieve: vi.fn() }));
+const mocks = vi.hoisted(() => ({ process: vi.fn(), capacity: vi.fn(), ticket: vi.fn(), retrieve: vi.fn(), order: vi.fn() }));
 vi.mock("@/lib/process-test-ticket-payment", () => ({ processTestTicketPayment: mocks.process }));
 vi.mock("@/lib/capacity-refunds", () => ({ reconcileCapacityRefund: mocks.capacity }));
 vi.mock("@/lib/ticket-refunds", () => ({ reconcileTicketRefund: mocks.ticket }));
+vi.mock("@/lib/supabase-admin", () => ({ getSupabaseAdmin: () => ({
+  from: () => ({ select: () => ({ eq: () => ({ maybeSingle: mocks.order }) }) }),
+}) }));
 vi.mock("@/lib/stripe", async (importOriginal) => {
   const original = await importOriginal<typeof import("@/lib/stripe")>();
   return { getStripe: () => ({ ...original.getStripe(), refunds: { retrieve: mocks.retrieve } }) };
@@ -47,6 +50,7 @@ describe("test Stripe webhook", () => {
     mocks.process.mockResolvedValue(undefined);
     mocks.capacity.mockResolvedValue("updated");
     mocks.ticket.mockResolvedValue("updated");
+    mocks.order.mockResolvedValue({ data: null, error: null });
     vi.spyOn(console, "error").mockImplementation(() => {});
   });
 
@@ -82,7 +86,10 @@ describe("test Stripe webhook", () => {
     "checkout.session.completed",
     "checkout.session.async_payment_succeeded",
   ])("does not acknowledge unimplemented payment event %s", async (type) => {
-    const response = await POST(request(event(type)));
+    const response = await POST(request(event(type, false, {
+      id: "cs_test_checkout", mode: "payment",
+      metadata: { ticket_checkout_attempt_id: "00000000-0000-4000-8000-000000000001" },
+    })));
     expect(response.status).toBe(503);
     expect(await response.json()).toEqual({ error: "Ticket fulfillment is not enabled" });
   });
@@ -93,10 +100,25 @@ describe("test Stripe webhook", () => {
     const payload = event("checkout.session.completed", false, {
       id: "cs_test_checkout", mode: "payment", metadata: { ticket_checkout_attempt_id: attemptId },
     });
+
     expect((await POST(request(payload))).status).toBe(200);
     expect(mocks.process).toHaveBeenCalledWith(attemptId, "cs_test_checkout", "evt_test");
     mocks.process.mockRejectedValueOnce(new Error("unavailable"));
     expect((await POST(request(payload))).status).toBe(503);
+  });
+
+  it("accepts live events only with the live fulfillment flag and rejects test events", async () => {
+    vi.stubEnv("TICKETING_PAYMENT_MODE", "live");
+    vi.stubEnv("STRIPE_SECRET_KEY", "sk_live_local");
+    const attemptId = "00000000-0000-4000-8000-000000000001";
+    const payload = event("checkout.session.completed", true, {
+      id: "cs_live_checkout", mode: "payment", metadata: { ticket_checkout_attempt_id: attemptId },
+    });
+    expect((await POST(request(payload))).status).toBe(503);
+    vi.stubEnv("LIVE_TICKET_FULFILLMENT_ENABLED", "true");
+    expect((await POST(request(payload))).status).toBe(200);
+    expect(mocks.process).toHaveBeenCalledWith(attemptId, "cs_live_checkout", "evt_test");
+    expect((await POST(request(event("customer.created", false)))).status).toBe(400);
   });
 
   it.each([
@@ -141,6 +163,18 @@ describe("test Stripe webhook", () => {
     mocks.retrieve.mockResolvedValue({ id: "re_ticket", metadata: { ticket_refund_id: reservation } });
     expect((await POST(request(event("refund.failed", false, { id: "re_ticket" })))).status).toBe(200);
     expect(mocks.ticket).toHaveBeenCalledWith(reservation, "re_ticket");
+  });
+
+  it("acknowledges unrelated checkouts and refunds but flags external ticket refunds", async () => {
+    expect((await POST(request(event("checkout.session.completed", false, {
+      id: "cs_test_other", mode: "payment", metadata: {},
+    })))).status).toBe(200);
+    vi.stubEnv("TEST_TICKET_FULFILLMENT_ENABLED", "true");
+    mocks.retrieve.mockResolvedValue({ id: "re_other", metadata: {}, payment_intent: "pi_other" });
+    const payload = event("refund.created", false, { id: "re_other" });
+    expect((await POST(request(payload))).status).toBe(200);
+    mocks.order.mockResolvedValue({ data: { id: "existing-order" }, error: null });
+    expect((await POST(request(payload))).status).toBe(503);
   });
 
   it("acknowledges an unrelated signed test event", async () => {

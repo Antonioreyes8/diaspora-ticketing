@@ -6,6 +6,7 @@ import { sendInitialTicketEmail } from "@/lib/send-ticket-email";
 import { sendSoldOutNotification } from "@/lib/send-sold-out-notification";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
 import { verifyTicketCheckout } from "@/lib/verify-ticket-checkout";
+import { isTicketCheckoutSessionId } from "@/lib/ticketing-mode";
 
 type Order = {
   id: string;
@@ -21,9 +22,9 @@ function isOrder(value: unknown): value is Order {
 }
 
 export async function processTestTicketPayment(attemptId: string, sessionId: string, eventId: string) {
-  if (!uuidPattern.test(attemptId) || !/^cs_test_[A-Za-z0-9_]+$/.test(sessionId)
+  if (!uuidPattern.test(attemptId) || !isTicketCheckoutSessionId(sessionId)
     || !/^evt_[A-Za-z0-9_]+$/.test(eventId)) {
-    throw new Error("Invalid test payment event.");
+    throw new Error("Invalid payment event.");
   }
   attemptId = attemptId.toLowerCase();
   await bindTicketCheckoutSession(attemptId, sessionId);
@@ -53,7 +54,7 @@ export async function processTestTicketPayment(attemptId: string, sessionId: str
       p_currency: verified.currency,
     });
     if (error || !["fulfilled", "already_fulfilled", "capacity_exceeded", "refunded"].includes(result)) {
-      throw new Error("Could not fulfill test checkout.", { cause: error });
+      throw new Error("Could not fulfill checkout.", { cause: error });
     }
     order = await loadOrder();
     if (!order) throw new Error("Fulfilled checkout has no order.");

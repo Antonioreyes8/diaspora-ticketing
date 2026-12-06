@@ -91,6 +91,7 @@ describe("test checkout session creation", () => {
     await expect(createTestTicketCheckout(attemptId)).resolves.toEqual({
       sessionId, checkoutUrl: session.url,
     });
+
     expect(saved).toMatchObject({
       version: 1, expires_at: now / 1000 + 23 * 60 * 60,
       items: [{ ...items[0], title: "Event 3" }, { ...items[1], title: "Event 4" }],
@@ -110,6 +111,15 @@ describe("test checkout session creation", () => {
     }), { idempotencyKey: `ticket-checkout-${attemptId}` });
     expect(mocks.bind).toHaveBeenCalledWith(attemptId, sessionId);
     expect(mocks.bind.mock.invocationCallOrder[0]).toBeLessThan(retrieve.mock.invocationCallOrder[0]);
+  });
+
+  it("creates and binds a live checkout only in live mode", async () => {
+    vi.stubEnv("TICKETING_PAYMENT_MODE", "live");
+    const liveSession = { ...session, id: "cs_live_checkout", livemode: true };
+    create.mockResolvedValue(liveSession);
+    retrieve.mockResolvedValue(liveSession);
+    await expect(createTestTicketCheckout(attemptId)).resolves.toMatchObject({ sessionId: liveSession.id });
+    expect(mocks.bind).toHaveBeenCalledWith(attemptId, liveSession.id);
   });
 
   it("reuses identical parameters after an ambiguous Stripe response", async () => {

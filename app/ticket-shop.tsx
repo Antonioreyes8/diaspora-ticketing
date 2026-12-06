@@ -44,7 +44,8 @@ export function restoreCart(saved: string | null, events: ShopEvent[]): Record<n
         || typeof item.event_id !== "number" || typeof item.quantity !== "number"
         || !Number.isSafeInteger(item.quantity) || item.quantity < 1 || cart[item.event_id]) return {};
       const event = events.find((candidate) => candidate.id === item.event_id);
-      if (!event || event.price === null || event.limit === null || item.quantity > event.limit) return {};
+      if (!event || event.price === null || item.quantity > 2147483647
+        || (event.limit !== null && item.quantity > event.limit)) return {};
       cart[item.event_id] = item.quantity;
     }
     return cart;
@@ -53,8 +54,22 @@ export function restoreCart(saved: string | null, events: ShopEvent[]): Record<n
   }
 }
 
-export default function TicketShop({ events, checkoutEnabled = false, mainSiteUrl = "https://thediasporaproject.org" }: {
-  events: ShopEvent[]; checkoutEnabled?: boolean; mainSiteUrl?: string;
+export function reusableRequestId(saved: string | null, items: { event_id: number; quantity: number }[], mode: "test" | "live"): string | null {
+  if (!saved) return null;
+  try {
+    const previous: unknown = JSON.parse(saved);
+    if (typeof previous === "object" && previous !== null && "requestId" in previous
+      && typeof previous.requestId === "string" && /^[0-9a-f-]{36}$/i.test(previous.requestId)
+      && "items" in previous && JSON.stringify(previous.items) === JSON.stringify(items)
+      && ("mode" in previous ? previous.mode === mode : mode === "test")) return previous.requestId;
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+export default function TicketShop({ events, checkoutEnabled = false, mode = "test", mainSiteUrl = "https://thediasporaproject.org" }: {
+  events: ShopEvent[]; checkoutEnabled?: boolean; mode?: "test" | "live"; mainSiteUrl?: string;
 }) {
   const [editedCart, setCart] = useState<Record<number, number> | null>(null);
   const saved = useSyncExternalStore(subscribeToStorage, savedCheckout, () => null);
@@ -66,9 +81,9 @@ export default function TicketShop({ events, checkoutEnabled = false, mainSiteUr
   const total = selected.reduce((sum, event) => sum + (event.price ?? 0) * cart[event.id], 0);
 
   function update(event: ShopEvent, quantity: number) {
-    if (event.limit === null) return;
-    if (quantity > event.limit) {
-      setMessage(`The limit for ${event.title} is ${event.limit} tickets.`);
+    if (event.price === null) return;
+    if (quantity > 2147483647 || (event.limit !== null && quantity > event.limit)) {
+      setMessage(`The requested quantity is not available for ${event.title}.`);
       return;
     }
     if (quantity > 0 && !cart[event.id] && selected.length >= 5) {
@@ -88,21 +103,8 @@ export default function TicketShop({ events, checkoutEnabled = false, mainSiteUr
       const items = selected.map((event) => ({ event_id: event.id, quantity: cart[event.id] }));
       const key = storageKey;
       const saved = sessionStorage.getItem(key);
-      let requestId: string | null = null;
-      if (saved) {
-        try {
-          const previous: unknown = JSON.parse(saved);
-          if (typeof previous === "object" && previous !== null && "requestId" in previous
-            && typeof previous.requestId === "string" && /^[0-9a-f-]{36}$/i.test(previous.requestId)
-            && "items" in previous && JSON.stringify(previous.items) === JSON.stringify(items)) {
-            requestId = previous.requestId;
-          }
-        } catch {
-          sessionStorage.removeItem(key);
-        }
-      }
-      requestId ??= crypto.randomUUID();
-      sessionStorage.setItem(key, JSON.stringify({ requestId, items }));
+      const requestId = reusableRequestId(saved, items, mode) ?? crypto.randomUUID();
+      sessionStorage.setItem(key, JSON.stringify({ requestId, items, mode }));
       const response = await fetch("/api/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -116,14 +118,15 @@ export default function TicketShop({ events, checkoutEnabled = false, mainSiteUr
       }
       if (!response.ok || typeof result !== "object" || result === null
         || !("checkoutUrl" in result) || typeof result.checkoutUrl !== "string"
-        || !("sessionId" in result) || typeof result.sessionId !== "string" || !/^cs_test_[A-Za-z0-9_]+$/.test(result.sessionId)) {
+        || !("sessionId" in result) || typeof result.sessionId !== "string"
+        || !new RegExp(`^cs_${mode}_[A-Za-z0-9_]+$`).test(result.sessionId)) {
         throw new Error("Checkout could not be started. Please try again with the same cart.");
       }
       const url = new URL(result.checkoutUrl);
       if (url.protocol !== "https:" || url.hostname !== "checkout.stripe.com" || url.username || url.password) {
         throw new Error("Checkout returned an invalid URL.");
       }
-      sessionStorage.setItem(key, JSON.stringify({ requestId, items, sessionId: result.sessionId }));
+      sessionStorage.setItem(key, JSON.stringify({ requestId, items, mode, sessionId: result.sessionId }));
       window.location.assign(url.toString());
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Checkout could not be started.");
@@ -157,8 +160,8 @@ export default function TicketShop({ events, checkoutEnabled = false, mainSiteUr
               {event.description && <p className={styles.description}>{event.description}</p>}
               <div className={styles.cardFooter}>
                 <strong>{event.price === null ? "Tickets not configured" : money.format(event.price / 100)}</strong>
-                <button type="button" disabled={event.price === null || event.limit === null
-                  || (cart[event.id] ?? 0) >= event.limit}
+                <button type="button" disabled={event.price === null
+                  || (event.limit !== null && (cart[event.id] ?? 0) >= event.limit)}
                   aria-label={`Add ${event.title} ticket to cart`}
                   onClick={() => update(event, (cart[event.id] ?? 0) + 1)}>
                   {cart[event.id] ? `Added ${cart[event.id]}` : "Add to cart"} <span aria-hidden="true">+</span>
@@ -180,7 +183,7 @@ export default function TicketShop({ events, checkoutEnabled = false, mainSiteUr
             <button type="button" aria-label={`Remove one ticket for ${event.title}`} onClick={() => update(event, cart[event.id] - 1)}>−</button>
             <span>{cart[event.id]}</span>
             <button type="button" aria-label={`Add one ticket for ${event.title}`}
-              disabled={event.limit === null || cart[event.id] >= event.limit}
+              disabled={event.limit !== null && cart[event.id] >= event.limit}
               onClick={() => update(event, cart[event.id] + 1)}>+</button>
             <button type="button" className={styles.remove} aria-label={`Remove ${event.title} from cart`}
               onClick={() => update(event, 0)}>Remove</button>
@@ -192,9 +195,9 @@ export default function TicketShop({ events, checkoutEnabled = false, mainSiteUr
         <button type="button" className={styles.checkout}
           disabled={!checkoutEnabled || selected.length === 0 || busy}
           onClick={() => void checkout()}>
-          {!checkoutEnabled ? "Checkout coming soon" : busy ? "Starting checkout..." : "Test checkout"}
+          {!checkoutEnabled ? "Checkout coming soon" : busy ? "Starting checkout..." : mode === "test" ? "Test checkout" : "Checkout"}
         </button>
-        <p className={styles.note}>{checkoutEnabled
+        <p className={styles.note}>{checkoutEnabled && mode === "test"
           ? "Test mode only. No real payment will be collected. Availability is confirmed after payment."
           : "Ticket availability is confirmed after payment."}</p>
       </aside>

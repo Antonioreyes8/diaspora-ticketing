@@ -35,13 +35,9 @@ begin
   end if;
 
   select count(*) into before_count from public.checkout_attempt_items where event_id in (id1, id2);
-  caught := false;
-  begin
-    perform public.create_checkout_attempt(jsonb_build_array(jsonb_build_object('event_id', id1, 'quantity', 2)));
-  exception when raise_exception then caught := true;
-  end;
-  if not caught or (select count(*) from public.checkout_attempt_items where event_id in (id1, id2)) <> before_count then
-    raise exception 'Per-event limit failure was not atomic';
+  perform public.create_checkout_attempt(jsonb_build_array(jsonb_build_object('event_id', id1, 'quantity', 2)));
+  if (select count(*) from public.checkout_attempt_items where event_id in (id1, id2)) <> before_count + 1 then
+    raise exception 'Checkout should not enforce the old per-order limit';
   end if;
 
   caught := false;

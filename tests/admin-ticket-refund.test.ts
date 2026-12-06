@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
-const mocks = vi.hoisted(() => ({ start: vi.fn(), rpc: vi.fn() }));
+const mocks = vi.hoisted(() => ({ start: vi.fn(), rpc: vi.fn(), order: vi.fn() }));
 vi.mock("@/lib/ticket-refunds", () => ({ startTestTicketRefund: mocks.start }));
-vi.mock("@/lib/supabase-admin", () => ({ getSupabaseAdmin: () => ({ rpc: mocks.rpc }) }));
+vi.mock("@/lib/supabase-admin", () => ({ getSupabaseAdmin: () => ({
+  rpc: mocks.rpc,
+  from: () => ({ select: () => ({ eq: () => ({ maybeSingle: mocks.order }) }) }),
+}) }));
 import { POST } from "@/app/api/internal/admin/orders/[orderId]/tickets/[ticketId]/refund/route";
 
 const orderId = "00000000-0000-4000-8000-000000000001";
@@ -25,6 +28,7 @@ describe("internal ticket refund", () => {
     vi.stubEnv("TICKETING_ADMIN_API_TOKEN", token);
     vi.stubEnv("TEST_TICKET_FULFILLMENT_ENABLED", "true");
     mocks.rpc.mockResolvedValue({ data: refundId, error: null });
+    mocks.order.mockResolvedValue({ data: { checkout_session_id: "cs_test_checkout" }, error: null });
     mocks.start.mockResolvedValue("updated");
   });
   afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
@@ -52,5 +56,12 @@ describe("internal ticket refund", () => {
     expect(mocks.start).not.toHaveBeenCalled();
     mocks.start.mockRejectedValueOnce(new Error("unknown"));
     expect((await POST(request(), context)).status).toBe(503);
+  });
+
+  it("does not reserve a refund for an order in another payment mode", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    mocks.order.mockResolvedValue({ data: { checkout_session_id: "cs_live_checkout" }, error: null });
+    expect((await POST(request(), context)).status).toBe(503);
+    expect(mocks.rpc).not.toHaveBeenCalled();
   });
 });

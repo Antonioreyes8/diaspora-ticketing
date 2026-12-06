@@ -1,11 +1,12 @@
 import { adminResponse, authorizeAdminRequest, uuidPattern } from "@/lib/admin-api";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
 import { startTestTicketRefund } from "@/lib/ticket-refunds";
+import { isTicketCheckoutSessionId, ticketFulfillmentEnabled } from "@/lib/ticketing-mode";
 
 export async function POST(request: Request, context: { params: Promise<{ orderId: string; ticketId: string }> }) {
   const denied = authorizeAdminRequest(request);
   if (denied) return denied;
-  if (process.env.TEST_TICKET_FULFILLMENT_ENABLED !== "true") {
+  if (!ticketFulfillmentEnabled()) {
     return adminResponse({ error: "Ticket fulfillment is not enabled" }, 503);
   }
   const { orderId, ticketId } = await context.params;
@@ -24,7 +25,14 @@ export async function POST(request: Request, context: { params: Promise<{ orderI
   }
   try {
     const refundId = body.refundId.toLowerCase();
-    const { data: reservation, error } = await getSupabaseAdmin().rpc("reserve_new_ticket_refund", {
+    const db = getSupabaseAdmin();
+    const { data: order, error: orderError } = await db.from("ticket_orders")
+      .select("checkout_session_id").eq("id", orderId.toLowerCase()).maybeSingle();
+    if (orderError || !order || typeof order.checkout_session_id !== "string"
+      || !isTicketCheckoutSessionId(order.checkout_session_id)) {
+      throw new Error("Order does not belong to the configured payment mode.", { cause: orderError });
+    }
+    const { data: reservation, error } = await db.rpc("reserve_new_ticket_refund", {
       p_order_id: orderId.toLowerCase(), p_ticket_id: ticketId.toLowerCase(), p_refund_id: refundId,
       p_requested_by: body.actorId.toLowerCase(), p_amount: body.amount,
     });

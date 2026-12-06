@@ -1,5 +1,6 @@
 import "server-only";
 import { getStripe } from "@/lib/stripe";
+import { ticketingMode } from "@/lib/ticketing-mode";
 
 type RefundExpectation = {
   id: string;
@@ -32,7 +33,7 @@ export async function verifyStripeRefund(
   }
 
   const paymentIntent = await stripe.paymentIntents.retrieve(paymentIntentId);
-  if (paymentIntent.id !== paymentIntentId || paymentIntent.livemode !== false
+  if (paymentIntent.id !== paymentIntentId || paymentIntent.livemode !== (ticketingMode() === "live")
     || paymentIntent.currency !== expected.currency
     || (expected.requireFullPayment && (paymentIntent.status !== "succeeded"
       || paymentIntent.amount !== expected.amount || paymentIntent.amount_received !== expected.amount))) {

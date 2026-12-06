@@ -40,10 +40,24 @@ describe("test checkout entry", () => {
     const response = await POST(request(body));
     expect(await response.json()).toEqual({ sessionId: "cs_test_example", checkoutUrl: "https://checkout.stripe.com/c/pay/cs_test_example" });
     expect(mocks.rpc).toHaveBeenCalledWith("create_ticket_checkout_start", {
-      p_request_id: requestId, p_items: [{ event_id: 3, quantity: 2 }],
+      p_request_id: requestId, p_items: [{ event_id: 3, quantity: 2 }], p_mode: "test",
     });
+
     expect(mocks.create).toHaveBeenCalledWith(attemptId);
     expect(response.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it("uses live mode only when both live flags are enabled", async () => {
+    vi.stubEnv("TICKETING_PAYMENT_MODE", "live");
+    const body = { requestId, items: [{ event_id: 3, quantity: 2 }] };
+    expect((await POST(request(body))).status).toBe(503);
+    vi.stubEnv("LIVE_TICKET_FULFILLMENT_ENABLED", "true");
+    vi.stubEnv("LIVE_TICKET_CHECKOUT_ENABLED", "true");
+    mocks.create.mockResolvedValue({ sessionId: "cs_live_example", checkoutUrl: "https://checkout.stripe.com/c/pay/cs_live_example" });
+    expect((await POST(request(body))).status).toBe(200);
+    expect(mocks.rpc).toHaveBeenCalledWith("create_ticket_checkout_start", {
+      p_request_id: requestId, p_items: body.items, p_mode: "live",
+    });
   });
 
   it.each([

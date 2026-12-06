@@ -6,6 +6,7 @@ import { loadCheckoutItems, type CheckoutItem } from "@/lib/checkout-attempt-ite
 import { getCurrentEvent, isEventUpcoming } from "@/lib/events";
 import { getStripe } from "@/lib/stripe";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
+import { isTicketCheckoutSessionId, ticketingMode } from "@/lib/ticketing-mode";
 
 type RequestItem = CheckoutItem & { title: string; image: string | null };
 type CheckoutRequest = {
@@ -136,21 +137,21 @@ export async function createTestTicketCheckout(attemptId: string) {
     const session = await stripe.checkout.sessions.create(buildStripeParams(attemptId, stored), {
       idempotencyKey: `ticket-checkout-${attemptId}`,
     });
-    if (!/^cs_test_[A-Za-z0-9_]+$/.test(session.id) || session.livemode !== false) {
-      throw new Error("Stripe returned an invalid test checkout session.");
+    if (!isTicketCheckoutSessionId(session.id) || session.livemode !== (ticketingMode() === "live")) {
+      throw new Error("Stripe returned an invalid checkout session.");
     }
     sessionId = session.id;
   }
 
   await bindTicketCheckoutSession(attemptId, sessionId);
   const current = await stripe.checkout.sessions.retrieve(sessionId);
-  if (current.id !== sessionId || current.livemode !== false || current.mode !== "payment"
+  if (current.id !== sessionId || current.livemode !== (ticketingMode() === "live") || current.mode !== "payment"
     || current.metadata?.ticket_checkout_attempt_id !== attemptId || current.client_reference_id !== attemptId) {
-    throw new Error("The bound test checkout session does not match.");
+    throw new Error("The bound checkout session does not match.");
   }
   if (current.status === "expired") throw new CheckoutExpiredError();
   if (current.status !== "open" || !current.url) {
-    throw new Error("The bound test checkout session is not open.");
+    throw new Error("The bound checkout session is not open.");
   }
   return { sessionId, checkoutUrl: current.url };
 }

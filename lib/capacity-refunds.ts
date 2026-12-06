@@ -3,6 +3,7 @@ import { uuidPattern } from "@/lib/admin-api";
 import { getStripe } from "@/lib/stripe";
 import { verifyStripeRefund } from "@/lib/stripe-refund-verification";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
+import { ticketingMode } from "@/lib/ticketing-mode";
 
 type CapacityRefund = {
   id: string;
@@ -47,7 +48,7 @@ async function loadCapacityRefund(db: ReturnType<typeof getSupabaseAdmin>, refun
 
 async function loadCapacityPayment(stripe: ReturnType<typeof getStripe>, refund: CapacityRefund) {
   const payment = await stripe.paymentIntents.retrieve(refund.payment_intent_id);
-  if (payment.id !== refund.payment_intent_id || payment.livemode !== false
+  if (payment.id !== refund.payment_intent_id || payment.livemode !== (ticketingMode() === "live")
     || payment.status !== "succeeded" || payment.currency !== refund.currency
     || payment.amount !== refund.amount || payment.amount_received !== refund.amount) {
     throw new Error("Stripe payment does not match the capacity refund.");
@@ -142,7 +143,7 @@ export async function startTestCapacityRefund(refundId: string) {
   const charge = await stripe.charges.retrieve(chargeId);
   const chargePaymentId = typeof charge.payment_intent === "string"
     ? charge.payment_intent : charge.payment_intent?.id;
-  if (charge.id !== chargeId || charge.livemode !== false || chargePaymentId !== payment.id
+  if (charge.id !== chargeId || charge.livemode !== (ticketingMode() === "live") || chargePaymentId !== payment.id
     || charge.status !== "succeeded" || !charge.paid || charge.currency !== refund.currency
     || charge.amount !== refund.amount || charge.amount_captured !== refund.amount
     || charge.amount_refunded !== 0 || charge.refunded || charge.disputed) {

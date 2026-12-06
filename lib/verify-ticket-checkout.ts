@@ -3,10 +3,11 @@ import { uuidPattern } from "@/lib/admin-api";
 import { loadCheckoutItems } from "@/lib/checkout-attempt-items";
 import { getStripe } from "@/lib/stripe";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
+import { isTicketCheckoutSessionId, ticketingMode } from "@/lib/ticketing-mode";
 
 export async function verifyTicketCheckout(attemptId: string, sessionId: string) {
-  if (!uuidPattern.test(attemptId) || !/^cs_test_[A-Za-z0-9_]+$/.test(sessionId)) {
-    throw new Error("Invalid test checkout identifiers.");
+  if (!uuidPattern.test(attemptId) || !isTicketCheckoutSessionId(sessionId)) {
+    throw new Error("Invalid checkout identifiers.");
   }
   attemptId = attemptId.toLowerCase();
   const db = getSupabaseAdmin();
@@ -21,7 +22,7 @@ export async function verifyTicketCheckout(attemptId: string, sessionId: string)
   const stripe = getStripe();
   const session = await stripe.checkout.sessions.retrieve(sessionId);
   const details = session.total_details;
-  if (session.id !== sessionId || session.livemode !== false || session.mode !== "payment"
+  if (session.id !== sessionId || session.livemode !== (ticketingMode() === "live") || session.mode !== "payment"
     || session.status !== "complete" || session.currency !== "usd"
     || session.metadata?.ticket_checkout_attempt_id !== attemptId
     || session.client_reference_id !== attemptId || session.amount_subtotal !== subtotal
@@ -77,7 +78,7 @@ export async function verifyTicketCheckout(attemptId: string, sessionId: string)
       throw new Error("Stripe checkout payment is not verified.");
     }
     const payment = await stripe.paymentIntents.retrieve(paymentId);
-    if (payment.id !== paymentId || payment.livemode !== false || payment.status !== "succeeded"
+    if (payment.id !== paymentId || payment.livemode !== (ticketingMode() === "live") || payment.status !== "succeeded"
       || payment.currency !== "usd" || payment.amount !== session.amount_total
       || payment.amount_received !== session.amount_total) {
       throw new Error("Stripe checkout payment is not verified.");
@@ -88,7 +89,7 @@ export async function verifyTicketCheckout(attemptId: string, sessionId: string)
     const charge = await stripe.charges.retrieve(chargeId);
     const chargePaymentId = typeof charge.payment_intent === "string"
       ? charge.payment_intent : charge.payment_intent?.id;
-    if (charge.id !== chargeId || chargePaymentId !== paymentId || charge.livemode !== false
+    if (charge.id !== chargeId || chargePaymentId !== paymentId || charge.livemode !== (ticketingMode() === "live")
       || charge.status !== "succeeded" || !charge.paid || charge.currency !== "usd"
       || charge.amount !== session.amount_total || charge.amount_captured !== session.amount_total
       || charge.amount_refunded !== 0 || charge.refunded || charge.disputed) {

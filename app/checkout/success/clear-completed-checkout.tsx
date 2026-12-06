@@ -3,7 +3,7 @@
 import { useEffect } from "react";
 
 export function matchesCompletedCheckout(saved: string | null, sessionId: string | null) {
-  if (!saved || !sessionId || !/^cs_test_[A-Za-z0-9_]+$/.test(sessionId)) return false;
+  if (!saved || !sessionId || !/^cs_(test|live)_[A-Za-z0-9_]+$/.test(sessionId)) return false;
   try {
     const data: unknown = JSON.parse(saved);
     return typeof data === "object" && data !== null && "sessionId" in data && data.sessionId === sessionId;

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 const mocks = vi.hoisted(() => ({ getSupabaseAdmin: vi.fn(), getStripe: vi.fn() }));
@@ -75,6 +75,24 @@ describe("test-mode ticket checkout verification", () => {
     listLineItems.mockResolvedValue({ has_more: false, data: structuredClone(lines) });
     retrievePayment.mockResolvedValue(structuredClone(payment));
     retrieveCharge.mockResolvedValue(structuredClone(charge));
+  });
+
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("verifies live checkout and rejects a test-mode payment or charge", async () => {
+    vi.stubEnv("TICKETING_PAYMENT_MODE", "live");
+    const liveId = "cs_live_checkout";
+    boundSession = liveId;
+    retrieveSession.mockResolvedValue({ ...session, id: liveId, livemode: true });
+    retrievePayment.mockResolvedValue({ ...payment, livemode: true });
+    retrieveCharge.mockResolvedValue({ ...charge, livemode: true });
+    await expect(verifyTicketCheckout(attemptId, liveId)).resolves.toMatchObject({ sessionId: liveId });
+    retrievePayment.mockResolvedValue({ ...payment, livemode: false });
+    await expect(verifyTicketCheckout(attemptId, liveId)).rejects.toThrow("payment is not verified");
+    retrievePayment.mockResolvedValue({ ...payment, livemode: true });
+    retrieveCharge.mockResolvedValue({ ...charge, livemode: false });
+    await expect(verifyTicketCheckout(attemptId, liveId)).rejects.toThrow("payment is not verified");
+    await expect(verifyTicketCheckout(attemptId, sessionId)).rejects.toThrow("Invalid checkout");
   });
 
   it("verifies a discounted payment against the bound session and original ticket items", async () => {

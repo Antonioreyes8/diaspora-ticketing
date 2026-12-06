@@ -25,7 +25,7 @@ import {
 } from "@/lib/capacity-refunds";
 
 const attemptId = "00000000-0000-4000-8000-000000000abc";
-const sessionId = "cs_test_checkout";
+let sessionId = "cs_test_checkout";
 const paymentId = "pi_test_checkout";
 const chargeId = "ch_test_checkout";
 const items = [
@@ -44,6 +44,7 @@ describe("simulated checkout creation and verification", () => {
   let refundedAmount: number;
   let eventTitle: string;
   let stripeObjectsCreated: number;
+  let liveMode: boolean;
 
   const create = vi.fn();
   const retrieve = vi.fn();
@@ -55,6 +56,8 @@ describe("simulated checkout creation and verification", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     rpc.mockReset();
+    sessionId = "cs_test_checkout";
+    liveMode = false;
     vi.spyOn(Date, "now").mockReturnValue(1800000000000);
     vi.stubEnv("TICKETING_SITE_URL", "https://ticketing.example.invalid");
     bound = null;
@@ -124,12 +127,12 @@ describe("simulated checkout creation and verification", () => {
         loseStripeResponse = false;
         throw new Error("Stripe response lost");
       }
-      return { id: sessionId, livemode: false };
+      return { id: sessionId, livemode: liveMode };
     });
     retrieve.mockImplementation(async (id: string) => {
       if (id !== sessionId || !createParams) throw new Error("Session not found");
       return {
-        id: sessionId, livemode: false, mode: "payment",
+        id: sessionId, livemode: liveMode, mode: "payment",
         metadata: createParams.metadata, client_reference_id: createParams.client_reference_id,
         status: completed ? "complete" : "open",
         url: completed ? null : "https://checkout.stripe.com/test",
@@ -164,12 +167,12 @@ describe("simulated checkout creation and verification", () => {
         }),
       };
     });
-    retrievePayment.mockResolvedValue({
-      id: paymentId, livemode: false, status: "succeeded", currency: "usd",
+    retrievePayment.mockImplementation(async () => ({
+      id: paymentId, livemode: liveMode, status: "succeeded", currency: "usd",
       amount: 7000, amount_received: 7000, latest_charge: chargeId,
-    });
+    }));
     retrieveCharge.mockImplementation(async () => ({
-      id: chargeId, payment_intent: paymentId, livemode: false, status: "succeeded",
+      id: chargeId, payment_intent: paymentId, livemode: liveMode, status: "succeeded",
       paid: true, currency: "usd", amount: 7000, amount_captured: 7000,
       amount_refunded: refundedAmount, refunded: false, disputed: false,
     }));
@@ -186,9 +189,12 @@ describe("simulated checkout creation and verification", () => {
     vi.unstubAllGlobals();
   });
 
-  it("starts and retries checkout, then fulfills and sends tickets only once on duplicate delivery", async () => {
-    vi.stubEnv("TEST_TICKET_CHECKOUT_ENABLED", "true");
-    vi.stubEnv("TEST_TICKET_FULFILLMENT_ENABLED", "true");
+  it.each(["test", "live"] as const)("starts and retries %s checkout, then fulfills and emails only once", async (mode) => {
+    liveMode = mode === "live";
+    sessionId = `cs_${mode}_checkout`;
+    vi.stubEnv("TICKETING_PAYMENT_MODE", mode);
+    vi.stubEnv(`${mode.toUpperCase()}_TICKET_CHECKOUT_ENABLED`, "true");
+    vi.stubEnv(`${mode.toUpperCase()}_TICKET_FULFILLMENT_ENABLED`, "true");
     vi.stubEnv("RESEND_API_KEY", "test-key");
     vi.stubEnv("RESEND_FROM_EMAIL", "Tickets <tickets@example.invalid>");
     const fetchMock = vi.fn().mockResolvedValue(Response.json({ id: "email-id" }));

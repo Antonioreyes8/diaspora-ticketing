@@ -3,6 +3,7 @@ import { getStripe } from "@/lib/stripe";
 import { uuidPattern } from "@/lib/admin-api";
 import { verifyStripeRefund } from "@/lib/stripe-refund-verification";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
+import { isTicketCheckoutSessionId, ticketingMode } from "@/lib/ticketing-mode";
 
 type RefundRecord = {
   id: string;
@@ -52,7 +53,7 @@ export async function startTestTicketRefund(refundId: string) {
     .eq("id", refund.order_id).single();
   if (orderError || !order || order.id !== refund.order_id || order.status !== "fulfilled"
     || typeof order.checkout_attempt_id !== "string" || !uuidPattern.test(order.checkout_attempt_id)
-    || typeof order.checkout_session_id !== "string" || !/^cs_test_[A-Za-z0-9_]+$/.test(order.checkout_session_id)
+    || typeof order.checkout_session_id !== "string" || !isTicketCheckoutSessionId(order.checkout_session_id)
     || typeof order.stripe_payment_intent_id !== "string"
     || typeof order.amount_total !== "number" || !Number.isSafeInteger(order.amount_total)
     || order.amount_total <= 0 || order.currency !== "usd") {
@@ -61,7 +62,7 @@ export async function startTestTicketRefund(refundId: string) {
   const stripe = getStripe();
   const session = await stripe.checkout.sessions.retrieve(order.checkout_session_id);
   const sessionPaymentId = typeof session.payment_intent === "string" ? session.payment_intent : session.payment_intent?.id;
-  if (session.id !== order.checkout_session_id || session.livemode !== false || session.mode !== "payment"
+  if (session.id !== order.checkout_session_id || session.livemode !== (ticketingMode() === "live") || session.mode !== "payment"
     || session.status !== "complete" || session.payment_status !== "paid"
     || session.metadata?.ticket_checkout_attempt_id !== order.checkout_attempt_id
     || session.client_reference_id !== order.checkout_attempt_id
@@ -69,14 +70,14 @@ export async function startTestTicketRefund(refundId: string) {
     || session.currency !== order.currency) throw new Error("Stripe checkout does not match the refund order.");
   const payment = await stripe.paymentIntents.retrieve(order.stripe_payment_intent_id);
   const chargeId = typeof payment.latest_charge === "string" ? payment.latest_charge : payment.latest_charge?.id;
-  if (payment.id !== order.stripe_payment_intent_id || payment.livemode !== false || payment.status !== "succeeded"
+  if (payment.id !== order.stripe_payment_intent_id || payment.livemode !== (ticketingMode() === "live") || payment.status !== "succeeded"
     || payment.currency !== order.currency || payment.amount !== order.amount_total
     || payment.amount_received !== order.amount_total || !chargeId) {
     throw new Error("Stripe payment does not match the refund order.");
   }
   const charge = await stripe.charges.retrieve(chargeId);
   const chargePaymentId = typeof charge.payment_intent === "string" ? charge.payment_intent : charge.payment_intent?.id;
-  if (charge.id !== chargeId || chargePaymentId !== payment.id || charge.livemode !== false
+  if (charge.id !== chargeId || chargePaymentId !== payment.id || charge.livemode !== (ticketingMode() === "live")
     || charge.status !== "succeeded" || !charge.paid || charge.disputed || charge.currency !== order.currency
     || charge.amount !== order.amount_total || charge.amount_captured !== order.amount_total) {
     throw new Error("Stripe charge does not match the refund order.");

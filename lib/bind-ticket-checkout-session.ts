@@ -2,16 +2,17 @@ import "server-only";
 import { uuidPattern } from "@/lib/admin-api";
 import { getStripe } from "@/lib/stripe";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
+import { isTicketCheckoutSessionId, ticketingMode } from "@/lib/ticketing-mode";
 
 export async function bindTicketCheckoutSession(attemptId: string, sessionId: string) {
-  if (!uuidPattern.test(attemptId) || !/^cs_test_[A-Za-z0-9_]+$/.test(sessionId)) {
-    throw new Error("Invalid test checkout identifiers.");
+  if (!uuidPattern.test(attemptId) || !isTicketCheckoutSessionId(sessionId)) {
+    throw new Error("Invalid checkout identifiers.");
   }
   attemptId = attemptId.toLowerCase();
 
   const stripe = getStripe();
   const session = await stripe.checkout.sessions.retrieve(sessionId);
-  if (session.id !== sessionId || session.livemode !== false || session.mode !== "payment"
+  if (session.id !== sessionId || session.livemode !== (ticketingMode() === "live") || session.mode !== "payment"
     || session.metadata?.ticket_checkout_attempt_id !== attemptId
     || session.client_reference_id !== attemptId) {
     throw new Error("Stripe checkout does not identify the ticket attempt.");

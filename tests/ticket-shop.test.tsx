@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import TicketShop, { restoreCart } from "@/app/ticket-shop";
+import TicketShop, { restoreCart, reusableRequestId } from "@/app/ticket-shop";
 import { matchesCompletedCheckout } from "@/app/checkout/success/clear-completed-checkout";
 
 describe("ticketing storefront", () => {
@@ -37,6 +37,13 @@ describe("ticketing storefront", () => {
     expect(matchesCompletedCheckout(saved, "cs_test_other")).toBe(false);
     expect(matchesCompletedCheckout(saved, null)).toBe(false);
     expect(matchesCompletedCheckout("bad json", "cs_test_completed")).toBe(false);
+    expect(matchesCompletedCheckout(JSON.stringify({ sessionId: "cs_live_completed" }), "cs_live_completed")).toBe(true);
+  });
+
+  it("labels enabled live checkout without test-mode messaging", () => {
+    const html = renderToStaticMarkup(<TicketShop events={[]} checkoutEnabled mode="live" />);
+    expect(html).toContain(">Checkout</button>");
+    expect(html).not.toContain("Test mode only");
   });
 
   it("restores only a valid cart whose events and limits are still available", () => {
@@ -45,5 +52,20 @@ describe("ticketing storefront", () => {
     expect(restoreCart(JSON.stringify({ items: [{ event_id: 1, quantity: 4 }] }), events)).toEqual({});
     expect(restoreCart(JSON.stringify({ items: [{ event_id: 2, quantity: 1 }] }), events)).toEqual({});
     expect(restoreCart("bad json", events)).toEqual({});
+  });
+
+  it("allows an event with no capacity limit", () => {
+    const events = [{ id: 1, title: "Test", date: "2027-01-01", location: null, image: null, price: 2500, limit: null }];
+    expect(restoreCart(JSON.stringify({ items: [{ event_id: 1, quantity: 10 }] }), events)).toEqual({ 1: 10 });
+    expect(renderToStaticMarkup(<TicketShop events={events} />)).toContain("Add to cart");
+  });
+
+  it("does not reuse a test checkout request for live payment", () => {
+    const items = [{ event_id: 1, quantity: 1 }];
+    const requestId = "00000000-0000-4000-8000-000000000001";
+    const saved = JSON.stringify({ requestId, items });
+    expect(reusableRequestId(saved, items, "test")).toBe(requestId);
+    expect(reusableRequestId(saved, items, "live")).toBeNull();
+    expect(reusableRequestId(JSON.stringify({ requestId, items, mode: "live" }), items, "live")).toBe(requestId);
   });
 });

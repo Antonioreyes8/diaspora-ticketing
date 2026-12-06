@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 const mocks = vi.hoisted(() => ({ getSupabaseAdmin: vi.fn(), getStripe: vi.fn() }));
@@ -69,6 +69,16 @@ describe("test-mode capacity refund initiation", () => {
       charges: { retrieve: retrieveCharge },
       refunds: { list: listRefunds, create: createRefund, retrieve: retrieveRefund },
     });
+  });
+
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("verifies and reconciles a live capacity refund in live mode", async () => {
+    vi.stubEnv("TICKETING_PAYMENT_MODE", "live");
+    retrievePayment.mockResolvedValue({ ...payment, livemode: true });
+    retrieveCharge.mockResolvedValue({ ...charge, livemode: true });
+    await expect(startTestCapacityRefund(refundId)).resolves.toBe("updated");
+    expect(createRefund).toHaveBeenCalledOnce();
   });
 
   it("claims once before creating and reconciling the full test refund", async () => {

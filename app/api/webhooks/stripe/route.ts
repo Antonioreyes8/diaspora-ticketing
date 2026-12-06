@@ -4,6 +4,8 @@ import { reconcileCapacityRefund } from "@/lib/capacity-refunds";
 import { processTestTicketPayment } from "@/lib/process-test-ticket-payment";
 import { getStripe } from "@/lib/stripe";
 import { reconcileTicketRefund } from "@/lib/ticket-refunds";
+import { ticketFulfillmentEnabled, ticketingMode } from "@/lib/ticketing-mode";
+import { getSupabaseAdmin } from "@/lib/supabase-admin";
 
 export async function POST(request: Request) {
   const signature = request.headers.get("stripe-signature");
@@ -21,7 +23,7 @@ export async function POST(request: Request) {
   try {
     stripe = getStripe();
   } catch (error) {
-    console.error("Stripe test client is not configured", error);
+    console.error("Stripe client is not configured", error);
     return Response.json({ error: "Webhook is not configured" }, { status: 503 });
   }
 
@@ -40,30 +42,31 @@ export async function POST(request: Request) {
     return Response.json({ error: "Webhook verification failed" }, { status: 503 });
   }
 
-  if (event.livemode !== false) {
-    console.error("Rejected non-test Stripe event");
-    return Response.json({ error: "Only test events are supported" }, { status: 400 });
+  if (event.livemode !== (ticketingMode() === "live")) {
+    console.error("Rejected Stripe event from the wrong mode");
+    return Response.json({ error: "Stripe event mode does not match" }, { status: 400 });
   }
 
   if (
     event.type === "checkout.session.completed" ||
     event.type === "checkout.session.async_payment_succeeded"
   ) {
-    if (process.env.TEST_TICKET_FULFILLMENT_ENABLED !== "true") {
+    const session = event.data.object;
+    const attemptId = session.metadata?.ticket_checkout_attempt_id;
+    if (attemptId === undefined) return Response.json({ received: true });
+    if (!ticketFulfillmentEnabled()) {
       console.error("Stripe ticket fulfillment is not enabled");
       return Response.json({ error: "Ticket fulfillment is not enabled" }, { status: 503 });
     }
-    const session = event.data.object;
-    const attemptId = session.metadata?.ticket_checkout_attempt_id;
-    if (session.mode !== "payment" || !attemptId) {
-      console.error("Invalid test checkout event");
+    if (session.mode !== "payment" || !attemptId || !uuidPattern.test(attemptId)) {
+      console.error("Invalid checkout event");
       return Response.json({ error: "Invalid checkout event" }, { status: 400 });
     }
     try {
       await processTestTicketPayment(attemptId, session.id, event.id);
       return Response.json({ received: true });
     } catch (error) {
-      console.error("Could not process test ticket payment", error);
+      console.error("Could not process ticket payment", error);
       return Response.json({ error: "Ticket processing is temporarily unavailable" }, { status: 503 });
     }
   }
@@ -73,7 +76,7 @@ export async function POST(request: Request) {
     event.type === "refund.updated" ||
     event.type === "refund.failed"
   ) {
-    if (process.env.TEST_TICKET_FULFILLMENT_ENABLED !== "true") {
+    if (!ticketFulfillmentEnabled()) {
       return Response.json({ error: "Refund processing is not enabled" }, { status: 503 });
     }
     try {
@@ -87,6 +90,14 @@ export async function POST(request: Request) {
         await reconcileCapacityRefund(capacityId, refundId);
       } else if (ticketId && !capacityId && uuidPattern.test(ticketId)) {
         await reconcileTicketRefund(ticketId, refundId);
+      } else if (!capacityId && !ticketId) {
+        const paymentId = typeof current.payment_intent === "string"
+          ? current.payment_intent : current.payment_intent?.id;
+        if (!paymentId) throw new Error("Refund payment could not be identified.");
+        const { data: order, error } = await getSupabaseAdmin().from("ticket_orders")
+          .select("id").eq("stripe_payment_intent_id", paymentId).maybeSingle();
+        if (error) throw new Error("Could not check the refund payment.", { cause: error });
+        if (order) throw new Error("External ticket refund requires review.");
       } else {
         throw new Error("Refund is not linked to exactly one ticketing reservation.");
       }

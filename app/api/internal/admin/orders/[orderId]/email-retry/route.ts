@@ -2,11 +2,12 @@ import { adminResponse, authorizeAdminRequest, uuidPattern } from "@/lib/admin-a
 import { retryFailedTicketEmail } from "@/lib/send-ticket-email";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
 import { verifyTicketCheckout } from "@/lib/verify-ticket-checkout";
+import { ticketFulfillmentEnabled } from "@/lib/ticketing-mode";
 
 export async function POST(request: Request, context: { params: Promise<{ orderId: string }> }) {
   const denied = authorizeAdminRequest(request);
   if (denied) return denied;
-  if (process.env.TEST_TICKET_FULFILLMENT_ENABLED !== "true") {
+  if (!ticketFulfillmentEnabled()) {
     return adminResponse({ error: "Ticket fulfillment is not enabled" }, 503);
   }
   const { orderId } = await context.params;

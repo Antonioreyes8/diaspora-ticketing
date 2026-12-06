@@ -1,6 +1,7 @@
 import { uuidPattern } from "@/lib/admin-api";
 import { CheckoutExpiredError, createTestTicketCheckout } from "@/lib/create-test-ticket-checkout";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
+import { ticketCheckoutEnabled, ticketingMode } from "@/lib/ticketing-mode";
 
 type CheckoutItem = { event_id: number; quantity: number };
 
@@ -15,8 +16,7 @@ function isItem(value: unknown): value is CheckoutItem {
 }
 
 export async function POST(request: Request) {
-  if (process.env.TEST_TICKET_CHECKOUT_ENABLED !== "true"
-    || process.env.TEST_TICKET_FULFILLMENT_ENABLED !== "true") {
+  if (!ticketCheckoutEnabled()) {
     return Response.json({ error: "Ticket checkout is not available yet." }, { status: 503 });
   }
   const contentType = request.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
@@ -37,7 +37,7 @@ export async function POST(request: Request) {
   const items = body.items.map(({ event_id, quantity }) => ({ event_id, quantity }));
   try {
     const { data: attemptId, error } = await getSupabaseAdmin().rpc("create_ticket_checkout_start", {
-      p_request_id: body.requestId.toLowerCase(), p_items: items,
+      p_request_id: body.requestId.toLowerCase(), p_items: items, p_mode: ticketingMode(),
     });
     if (error || typeof attemptId !== "string" || !uuidPattern.test(attemptId)) {
       throw new Error("Could not prepare checkout.", { cause: error });
@@ -54,7 +54,7 @@ export async function POST(request: Request) {
         status: 409, headers: { "Cache-Control": "no-store" },
       });
     }
-    console.error("Could not start test ticket checkout", error);
+    console.error("Could not start ticket checkout", error);
     return Response.json({ error: "Checkout could not be started. Please try again." }, { status: 503 });
   }
 }

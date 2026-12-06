@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 const mocks = vi.hoisted(() => ({ db: vi.fn(), stripe: vi.fn() }));
@@ -20,13 +20,17 @@ describe("test ticket refund", () => {
   const create = vi.fn();
   const list = vi.fn();
   const retrieveRefund = vi.fn();
+  const retrieveSession = vi.fn();
+  const retrievePayment = vi.fn();
   let ledger: object[];
   let currentRefund: object;
   let charge: object;
+  let currentOrder: typeof order;
   beforeEach(() => {
     vi.clearAllMocks();
     ledger = [{ ...refund, stripe_status: null }];
     currentRefund = { ...refund };
+    currentOrder = { ...order };
     charge = {
       id: "ch_test", payment_intent: "pi_test", livemode: false, status: "succeeded", paid: true,
       disputed: false, currency: "usd", amount: 5000, amount_captured: 5000, amount_refunded: 0,
@@ -43,7 +47,7 @@ describe("test ticket refund", () => {
       rpc,
       from: (table: string) => ({
         select: () => ({ eq: () => ({
-          single: async () => ({ data: table === "ticket_refunds" ? currentRefund : order, error: null }),
+          single: async () => ({ data: table === "ticket_refunds" ? currentRefund : currentOrder, error: null }),
           order: () => ({ range: async () => ({ data: ledger, error: null }) }),
         }) }),
       }),
@@ -58,16 +62,37 @@ describe("test ticket refund", () => {
       id: "re_ticket", metadata: { ticket_refund_id: refundId }, payment_intent: "pi_test",
       amount: 2500, currency: "usd", status: "succeeded",
     });
-    mocks.stripe.mockReturnValue({
-      checkout: { sessions: { retrieve: vi.fn().mockResolvedValue({
+    retrieveSession.mockResolvedValue({
         id: "cs_test_checkout", livemode: false, mode: "payment", status: "complete", payment_status: "paid",
         metadata: { ticket_checkout_attempt_id: attemptId }, client_reference_id: attemptId,
         payment_intent: "pi_test", amount_total: 5000, currency: "usd",
-      }) } },
-      paymentIntents: { retrieve: vi.fn().mockResolvedValue(payment) },
+    });
+    retrievePayment.mockResolvedValue(payment);
+    mocks.stripe.mockReturnValue({
+      checkout: { sessions: { retrieve: retrieveSession } },
+      paymentIntents: { retrieve: retrievePayment },
       charges: { retrieve: vi.fn().mockImplementation(async () => charge) },
       refunds: { list, create, retrieve: retrieveRefund },
     });
+  });
+
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("verifies and reconciles a live ticket refund in live mode", async () => {
+    vi.stubEnv("TICKETING_PAYMENT_MODE", "live");
+    currentOrder = { ...order, checkout_session_id: "cs_live_checkout" };
+    retrieveSession.mockResolvedValue({
+      id: "cs_live_checkout", livemode: true, mode: "payment", status: "complete", payment_status: "paid",
+      metadata: { ticket_checkout_attempt_id: attemptId }, client_reference_id: attemptId,
+      payment_intent: "pi_test", amount_total: 5000, currency: "usd",
+    });
+    retrievePayment.mockResolvedValue({
+      id: "pi_test", livemode: true, status: "succeeded", currency: "usd",
+      amount: 5000, amount_received: 5000, latest_charge: "ch_test",
+    });
+    charge = { ...charge, livemode: true };
+    await expect(startTestTicketRefund(refundId)).resolves.toBe("updated");
+    expect(create).toHaveBeenCalledOnce();
   });
 
   it("claims once before submitting a test refund and verifies the outcome", async () => {

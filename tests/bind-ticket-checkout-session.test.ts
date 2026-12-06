@@ -105,7 +105,7 @@ describe("test-mode checkout session binding", () => {
   });
 
   it("rejects invalid identifiers before contacting Stripe", async () => {
-    await expect(bindTicketCheckoutSession(attemptId, "cs_live_other")).rejects.toThrow("Invalid test");
+    await expect(bindTicketCheckoutSession(attemptId, "cs_live_other")).rejects.toThrow("Invalid checkout");
     expect(retrieve).not.toHaveBeenCalled();
   });
 });
