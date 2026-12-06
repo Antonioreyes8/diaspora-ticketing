@@ -1,6 +1,7 @@
 import { adminResponse, authorizeAdminRequest, uuidPattern } from "@/lib/admin-api";
 import { isOrderCursor, parseOrderCursor } from "@/lib/admin-order-cursor";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
+import { ticketingMode } from "@/lib/ticketing-mode";
 
 const pageSize = 25;
 
@@ -34,7 +35,7 @@ export async function GET(request: Request) {
   const db = getSupabaseAdmin();
   let query = db
     .from("ticket_orders")
-    .select("id, created_at, user_email, quantity, amount_total, currency, status, ticket_email_status, sold_out_notification_status")
+    .select("id, created_at, user_email, quantity, amount_total, currency, status, ticket_email_status, sold_out_notification_status, project_id, checkout_attempts(payment_mode, checkout_attempt_items(event_id))")
     .order("created_at", { ascending: false })
     .order("id", { ascending: false })
     .limit(pageSize + 1);
@@ -55,8 +56,20 @@ export async function GET(request: Request) {
   }
 
   const orders = data.slice(0, pageSize);
+  const mode = ticketingMode();
   const refunds = new Map<string, { status: string; stripe_status: string | null }>();
   for (const order of orders) {
+    const attempt: unknown = order.checkout_attempts;
+    if (typeof order.project_id !== "number" || !Number.isSafeInteger(order.project_id) || order.project_id < 1
+      || (attempt !== null && (typeof attempt !== "object" || Array.isArray(attempt)
+        || !("payment_mode" in attempt) || !["test", "live"].includes(String(attempt.payment_mode))
+        || !("checkout_attempt_items" in attempt) || !Array.isArray(attempt.checkout_attempt_items)
+        || !attempt.checkout_attempt_items.every((item: unknown) =>
+          typeof item === "object" && item !== null && "event_id" in item
+          && typeof item.event_id === "number" && Number.isSafeInteger(item.event_id) && item.event_id > 0)))) {
+      console.error("Invalid ticketing order event or payment mode");
+      return adminResponse({ error: "Could not load orders" }, 500);
+    }
     if (order.sold_out_notification_status !== null
       && !["pending", "accepted", "failed", "unknown"].includes(order.sold_out_notification_status)) {
       console.error("Invalid sold-out notification status");
@@ -91,9 +104,24 @@ export async function GET(request: Request) {
     nextCursor = Buffer.from(JSON.stringify(next)).toString("base64url");
   }
   return adminResponse({
-    orders: orders.map((order) => ({
-      ...order, capacity_refund: refunds.get(order.id) ?? null,
-    })),
+    orders: orders.map((order) => {
+      const attempt: unknown = order.checkout_attempts;
+      const paymentMode = attempt && typeof attempt === "object" && "payment_mode" in attempt
+        && (attempt.payment_mode === "test" || attempt.payment_mode === "live") ? attempt.payment_mode : null;
+      const eventIds = attempt && typeof attempt === "object" && "checkout_attempt_items" in attempt
+        && Array.isArray(attempt.checkout_attempt_items)
+        ? attempt.checkout_attempt_items.map((item: { event_id: number }) => item.event_id)
+        : [order.project_id];
+      return {
+        id: order.id, created_at: order.created_at, user_email: order.user_email,
+        quantity: order.quantity, amount_total: order.amount_total, currency: order.currency,
+        status: order.status, ticket_email_status: order.ticket_email_status,
+        sold_out_notification_status: order.sold_out_notification_status,
+        event_ids: eventIds, payment_mode: paymentMode,
+        refund_available: paymentMode !== null && paymentMode === mode,
+        capacity_refund: refunds.get(order.id) ?? null,
+      };
+    }),
     nextCursor,
     ...(attention ? { filter: attention } : {}),
   });

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
 const mocks = vi.hoisted(() => ({ getSupabaseAdmin: vi.fn() }));
@@ -47,6 +47,7 @@ describe("internal admin orders", () => {
     from.mockImplementation((table: string) => table === "ticket_refunds" ? refunds : query);
     mocks.getSupabaseAdmin.mockReturnValue({ from });
   });
+  afterEach(() => vi.unstubAllEnvs());
 
   it("rejects unauthorized requests before accessing the database", async () => {
     expect((await GET(request())).status).toBe(401);
@@ -67,6 +68,8 @@ describe("internal admin orders", () => {
       id: `00000000-0000-0000-0000-${String(26 - index).padStart(12, "0")}`,
       created_at: createdAt,
       sold_out_notification_status: null,
+      project_id: 3,
+      checkout_attempts: { payment_mode: "test", checkout_attempt_items: [{ event_id: 3 }] },
     }));
     query.then = (resolve) => resolve({ data: orders, error: null });
     const first = await GET(request(`Bearer ${token}`));
@@ -124,14 +127,16 @@ describe("internal admin orders", () => {
 
   it("adds sold-out refund statuses without exposing provider IDs", async () => {
     const id = "00000000-0000-0000-0000-000000000001";
-    query.then = (resolve) => resolve({ data: [{ id, created_at: createdAt, sold_out_notification_status: "unknown" }], error: null });
+    query.then = (resolve) => resolve({ data: [{ id, created_at: createdAt, sold_out_notification_status: "unknown",
+      project_id: 3, checkout_attempts: { payment_mode: "test", checkout_attempt_items: [{ event_id: 3 }] } }], error: null });
     refunds.in.mockResolvedValue({
       data: [{ order_id: id, status: "pending", stripe_status: "requires_action" }],
       error: null,
     });
     const response = await GET(request(`Bearer ${token}`));
     expect(await response.json()).toEqual({
-      orders: [{ id, created_at: createdAt, capacity_refund: { status: "pending", stripe_status: "requires_action" }, sold_out_notification_status: "unknown" }],
+      orders: [{ id, created_at: createdAt, capacity_refund: { status: "pending", stripe_status: "requires_action" }, sold_out_notification_status: "unknown",
+        event_ids: [3], payment_mode: "test", refund_available: true }],
       nextCursor: null,
     });
 
@@ -142,7 +147,8 @@ describe("internal admin orders", () => {
 
   it("rejects an invalid notice status", async () => {
     query.then = (resolve) => resolve({
-      data: [{ id: "00000000-0000-0000-0000-000000000001", created_at: createdAt, sold_out_notification_status: "invalid" }], error: null,
+      data: [{ id: "00000000-0000-0000-0000-000000000001", created_at: createdAt, sold_out_notification_status: "invalid",
+        project_id: 3, checkout_attempts: null }], error: null,
     });
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     expect((await GET(request(`Bearer ${token}`))).status).toBe(500);
@@ -151,12 +157,25 @@ describe("internal admin orders", () => {
 
   it("reports refund lookup failures instead of implying no refund exists", async () => {
     query.then = (resolve) => resolve({
-      data: [{ id: "00000000-0000-0000-0000-000000000001", created_at: createdAt, sold_out_notification_status: null }],
+      data: [{ id: "00000000-0000-0000-0000-000000000001", created_at: createdAt, sold_out_notification_status: null,
+        project_id: 3, checkout_attempts: null }],
       error: null,
     });
+
     refunds.in.mockResolvedValue({ data: null, error: { message: "database unavailable" } });
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     expect((await GET(request(`Bearer ${token}`))).status).toBe(500);
     log.mockRestore();
+  });
+
+  it("disables refunds when an order belongs to another payment mode", async () => {
+    vi.stubEnv("TICKETING_PAYMENT_MODE", "live");
+    query.then = (resolve) => resolve({ data: [{
+      id: "00000000-0000-0000-0000-000000000001", created_at: createdAt,
+      sold_out_notification_status: null, project_id: 3,
+      checkout_attempts: { payment_mode: "test", checkout_attempt_items: [{ event_id: 3 }, { event_id: 4 }] },
+    }], error: null });
+    const body = await (await GET(request(`Bearer ${token}`))).json();
+    expect(body.orders[0]).toMatchObject({ event_ids: [3, 4], payment_mode: "test", refund_available: false });
   });
 });
