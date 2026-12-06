@@ -27,9 +27,10 @@ For local testing, start the main site in development with
 `TICKETING_SERVICE_URL` set to the local ticketing app's origin. Its `/tickets`
 link then opens the test storefront; production keeps the existing checkout.
 The storefront's home link uses `MAIN_SITE_URL` in development.
-The main site's optional `TICKETING_STOREFRONT_URL` switches its `/tickets`
-page to an HTTPS storefront. Leave it unset until live checkout, existing
-inventory, and the cutover steps below have been verified.
+The main site's public ticket pages point to this storefront and its old checkout
+is disabled. `TICKETING_STOREFRONT_URL` can override the HTTPS storefront URL.
+Existing main-site webhook and success handling remain in place for earlier
+payments; do not remove their data before outstanding work is settled.
 
 Run `npm test`, `npm run lint`, and `npm run build` to validate changes. The
 rollback-only database checks are in [`supabase/tests`](./supabase/tests).
