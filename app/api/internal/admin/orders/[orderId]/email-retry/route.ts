@@ -30,8 +30,8 @@ export async function POST(request: Request, context: { params: Promise<{ orderI
       || !uuidPattern.test(order.checkout_attempt_id) || typeof order.checkout_session_id !== "string") {
       throw new Error("Could not load eligible checkout.", { cause: error });
     }
-    await verifyTicketCheckout(order.checkout_attempt_id, order.checkout_session_id);
-    const result = await retryFailedTicketEmail(id, body.attemptId.toLowerCase(), body.actorId.toLowerCase());
+    const verified = await verifyTicketCheckout(order.checkout_attempt_id, order.checkout_session_id, id);
+    const result = await retryFailedTicketEmail(id, body.attemptId.toLowerCase(), body.actorId.toLowerCase(), verified.refundedTicketIds ?? []);
     if (result !== "accepted" && result !== "already_exists") throw new Error("Unexpected email retry result.");
     return adminResponse({ result });
   } catch (error) {

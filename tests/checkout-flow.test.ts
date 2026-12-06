@@ -215,6 +215,7 @@ describe("simulated checkout creation and verification", () => {
     let order: { id: string; checkout_session_id: string; status: string; user_email: string; quantity: number; ticket_email_status: string } | null = null;
     let emailReserved = false;
     const ticketRows = [3, 3, 4].map((project_id, index) => ({
+      id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, "0")}`,
       project_id, ticket_code: `TKT-${index}`, qr_token: `token-${index}`,
       first_name: "Test", last_name: "Buyer", order_ticket_number: index + 1, status: "issued",
     }));

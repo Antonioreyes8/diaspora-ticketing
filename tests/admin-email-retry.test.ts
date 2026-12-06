@@ -31,7 +31,7 @@ describe("internal failed email retry", () => {
     mocks.maybeSingle.mockResolvedValue({ data: {
       id: orderId, checkout_attempt_id: checkoutId, checkout_session_id: "cs_test_checkout",
     }, error: null });
-    mocks.verify.mockResolvedValue({});
+    mocks.verify.mockResolvedValue({ refundedTicketIds: [] });
     mocks.retry.mockResolvedValue("accepted");
   });
   afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
@@ -45,8 +45,8 @@ describe("internal failed email retry", () => {
 
   it("verifies the order's payment before reserving and sending the retry", async () => {
     expect(await (await POST(request(), context)).json()).toEqual({ result: "accepted" });
-    expect(mocks.verify).toHaveBeenCalledWith(checkoutId, "cs_test_checkout");
-    expect(mocks.retry).toHaveBeenCalledWith(orderId, attemptId, actorId);
+    expect(mocks.verify).toHaveBeenCalledWith(checkoutId, "cs_test_checkout", orderId);
+    expect(mocks.retry).toHaveBeenCalledWith(orderId, attemptId, actorId, []);
     expect(mocks.verify.mock.invocationCallOrder[0]).toBeLessThan(mocks.retry.mock.invocationCallOrder[0]);
   });
 

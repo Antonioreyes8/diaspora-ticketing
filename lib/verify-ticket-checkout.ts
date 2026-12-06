@@ -4,8 +4,9 @@ import { loadCheckoutItems } from "@/lib/checkout-attempt-items";
 import { getStripe } from "@/lib/stripe";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
 import { isTicketCheckoutSessionId, ticketingMode } from "@/lib/ticketing-mode";
+import { verifyRefundsForEmail } from "@/lib/verify-refunds-for-email";
 
-export async function verifyTicketCheckout(attemptId: string, sessionId: string) {
+export async function verifyTicketCheckout(attemptId: string, sessionId: string, resendOrderId?: string) {
   if (!uuidPattern.test(attemptId) || !isTicketCheckoutSessionId(sessionId)) {
     throw new Error("Invalid checkout identifiers.");
   }
@@ -69,6 +70,7 @@ export async function verifyTicketCheckout(attemptId: string, sessionId: string)
 
   const paymentId = typeof session.payment_intent === "string"
     ? session.payment_intent : session.payment_intent?.id ?? null;
+  let refundedTicketIds: string[] = [];
   if (session.amount_total === 0) {
     if (!["paid", "no_payment_required"].includes(session.payment_status) || paymentId !== null) {
       throw new Error("Stripe checkout payment is not verified.");
@@ -92,12 +94,16 @@ export async function verifyTicketCheckout(attemptId: string, sessionId: string)
     if (charge.id !== chargeId || chargePaymentId !== paymentId || charge.livemode !== (ticketingMode() === "live")
       || charge.status !== "succeeded" || !charge.paid || charge.currency !== "usd"
       || charge.amount !== session.amount_total || charge.amount_captured !== session.amount_total
-      || charge.amount_refunded !== 0 || charge.refunded || charge.disputed) {
+      || charge.disputed || (!resendOrderId && (charge.amount_refunded !== 0 || charge.refunded))) {
       throw new Error("Stripe checkout payment is not verified.");
+    }
+    if (resendOrderId) {
+      refundedTicketIds = await verifyRefundsForEmail(resendOrderId, attemptId, paymentId, charge.amount_refunded);
     }
   }
   return {
     attemptId, sessionId, paymentIntentId: paymentId, email, firstName, lastName,
     amountTotal: session.amount_total, currency: "usd" as const,
+    ...(resendOrderId ? { refundedTicketIds } : {}),
   };
 }

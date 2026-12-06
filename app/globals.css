@@ -43,3 +43,26 @@ body {
 .checkout-result p {
   margin: 1rem 0;
 }
+
+.checkout-result-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin-top: 0.5rem;
+  padding: 0.8rem 1.1rem;
+  border: 1px solid var(--foreground);
+  border-radius: 0.35rem;
+  background: var(--foreground);
+  color: var(--background);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.checkout-result-button:hover {
+  opacity: 0.85;
+}
+
+.checkout-result-button:focus-visible {
+  outline: 2px solid var(--foreground);
+  outline-offset: 3px;
+}

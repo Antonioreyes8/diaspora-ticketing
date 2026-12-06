@@ -1,8 +1,8 @@
 # Diaspora ticketing
 
 This is a separate ticketing service. Live mode requires an explicit rollout
-and is disabled by default. The main site's old checkout is disabled, but its
-ticket tables and webhook remain necessary for earlier purchases.
+and is disabled by default. The main site's old checkout is retired; its
+existing Stripe webhook remains the entry point for ticketing events.
 
 ## Local development
 
@@ -29,12 +29,10 @@ successful simulated test is not a substitute for testing actual Stripe webhook
 delivery and recovery.
 For local testing, start the main site in development with
 `TICKETING_SERVICE_URL` set to the local ticketing app's origin. Its `/tickets`
-link then opens the local storefront at `/ticketing`.
+redirect opens the local storefront at `/ticketing`.
 The storefront's home link uses `MAIN_SITE_URL` in development.
-The main site's public ticket pages point to this storefront and its old checkout
-is disabled. `TICKETING_STOREFRONT_URL` can override the HTTPS storefront URL.
-Existing main-site webhook and success handling remain in place for earlier
-payments; do not remove their data before outstanding work is settled.
+The main site's old ticket pages and checkout are retired. Legacy checkout
+events are acknowledged without fulfillment.
 
 ## Live rollout
 
@@ -97,8 +95,9 @@ through its trusted database functions.
 
 - The order dashboard has filters for email and sold-out refund issues.
   Successful provider acceptance is not proof of email delivery.
-- A confirmed failed ticket email can be retried by a superadmin. Pending or
-  unknown outcomes block retries. Find the email ID in Resend and enter it on
+- A superadmin can resend an accepted or definitively failed ticket email.
+  Refunded tickets are excluded after the service verifies their Stripe refunds;
+  pending or unknown email or refund outcomes block resends. Find the email ID in Resend and enter it on
   the order for verification; missing provider records do not prove failure.
   Resend idempotency keys expire after 24 hours, so do not blindly repeat an
   ambiguous request.
@@ -106,7 +105,10 @@ through its trusted database functions.
   a free order needs no refund. Sold-out notifications are not automatically
   resent. Contact the buyer manually if a notice is confirmed failed; check the
   provider first for pending or unknown outcomes.
-- Superadmins can request an individual ticket refund with an explicit amount.
+- Superadmins can refund an individual ticket for its verified share of the
+  actual payment, including discounts. Line-item totals are divided evenly,
+  with remainder cents assigned to the lowest ticket numbers first. A ticket
+  with a zero paid share cannot be refunded.
   A successful refund invalidates the ticket even when partial. Failed or
   ambiguous requests need review, not a new refund. An unclaimed reservation
   can be continued by its original admin with the same request ID and amount.
@@ -139,8 +141,8 @@ node --env-file=.env.history.local scripts/archive-historical-orders.mjs --verif
 ```
 
 The first command previews; the second writes to the ticketing archive; the
-third compares it to the source. Stop old checkout and settle outstanding
-webhooks, then refresh and verify again. Before removing the main site's ticket
-tables, implement and verify live support, actual webhook/refund/email recovery,
-and a safe active-ticket and inventory transfer. Do not treat the archive as a
-replacement for those steps.
+third compares it to the source. Deploy the main site's retired-fulfillment
+code and verify the archive again before removing the source tables. The archive
+does not transfer active tickets or inventory, and legacy checkouts are no longer
+fulfilled. After the source tables are removed, the verification script can no
+longer compare them.

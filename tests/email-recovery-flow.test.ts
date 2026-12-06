@@ -50,6 +50,7 @@ describe("simulated ticket email recovery", () => {
     vi.stubEnv("TICKETING_ADMIN_API_TOKEN", token);
 
     const tickets = [1, 2].map((number) => ({
+      id: `00000000-0000-4000-8000-${String(number).padStart(12, "0")}`,
       project_id: 3, ticket_code: `CODE-${number}`, qr_token: `fake-token-${number}`,
       first_name: "Test", last_name: "Buyer", order_ticket_number: number, status: "issued",
     }));

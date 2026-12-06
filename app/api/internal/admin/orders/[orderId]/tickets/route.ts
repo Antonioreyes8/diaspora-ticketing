@@ -1,5 +1,6 @@
 import { adminResponse, authorizeAdminRequest, uuidPattern } from "@/lib/admin-api";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
+import { loadTicketPaidAmounts } from "@/lib/ticket-paid-amounts";
 
 const pageSize = 50;
 
@@ -94,5 +95,23 @@ export async function GET(request: Request, context: { params: Promise<{ orderId
     }
     nextCursor = Buffer.from(JSON.stringify(next)).toString("base64url");
   }
-  return adminResponse({ tickets: tickets.map((ticket) => ({ ...ticket, refunds: refunds.get(ticket.id) ?? [] })), nextCursor });
+  let allocation: Awaited<ReturnType<typeof loadTicketPaidAmounts>> | null = null;
+  if (tickets.length) {
+    try {
+      allocation = await loadTicketPaidAmounts(orderId);
+    } catch (error) {
+      console.error("Could not verify ticket paid amounts", error);
+    }
+  }
+  return adminResponse({ tickets: tickets.map((ticket) => {
+    let paidAmount: number | null = null;
+    if (allocation) {
+      try {
+        paidAmount = allocation.amountFor(ticket.project_id, ticket.order_ticket_number);
+      } catch (error) {
+        console.error("Could not allocate ticket paid amount", error);
+      }
+    }
+    return { ...ticket, refunds: refunds.get(ticket.id) ?? [], paid_amount: paidAmount };
+  }), nextCursor });
 }

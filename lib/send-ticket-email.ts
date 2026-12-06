@@ -17,25 +17,27 @@ class PreparationError extends Error {
 }
 
 type TicketRow = {
+  id: string;
   project_id: number;
   ticket_code: string;
   qr_token: string;
   first_name: string;
   last_name: string;
   order_ticket_number: number;
-  status: "issued";
+  status: "issued" | "refunded";
 };
 
 function isTicketRow(value: unknown): value is TicketRow {
   if (typeof value !== "object" || value === null) return false;
   const row = value as Record<string, unknown>;
-  return typeof row.project_id === "number" && Number.isSafeInteger(row.project_id) && row.project_id > 0
+  return typeof row.id === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(row.id)
+    && typeof row.project_id === "number" && Number.isSafeInteger(row.project_id) && row.project_id > 0
     && typeof row.ticket_code === "string" && !!row.ticket_code.trim()
     && typeof row.qr_token === "string" && !!row.qr_token.trim()
     && typeof row.first_name === "string" && !!row.first_name.trim()
     && typeof row.last_name === "string" && !!row.last_name.trim()
     && typeof row.order_ticket_number === "number" && Number.isSafeInteger(row.order_ticket_number)
-    && row.status === "issued";
+    && (row.status === "issued" || row.status === "refunded");
 }
 
 const rejectedNames = new Map<number, string[]>([
@@ -54,11 +56,11 @@ export async function sendInitialTicketEmail(orderId: string, attemptId: string)
   return sendTicketEmail(orderId, attemptId, null);
 }
 
-export async function retryFailedTicketEmail(orderId: string, attemptId: string, actorId: string) {
-  return sendTicketEmail(orderId, attemptId, actorId);
+export async function retryFailedTicketEmail(orderId: string, attemptId: string, actorId: string, refundedTicketIds: string[] = []) {
+  return sendTicketEmail(orderId, attemptId, actorId, refundedTicketIds);
 }
 
-async function sendTicketEmail(orderId: string, attemptId: string, actorId: string | null) {
+async function sendTicketEmail(orderId: string, attemptId: string, actorId: string | null, refundedTicketIds: string[] = []) {
   const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   if (!uuid.test(orderId) || !uuid.test(attemptId) || (actorId !== null && !uuid.test(actorId))) {
     throw new Error("Invalid ticket email identifiers.");
@@ -109,7 +111,7 @@ async function sendTicketEmail(orderId: string, attemptId: string, actorId: stri
     const tickets: TicketRow[] = [];
     for (;;) {
       let query = db.from("tickets")
-        .select("project_id, ticket_code, qr_token, first_name, last_name, order_ticket_number, status")
+        .select("id, project_id, ticket_code, qr_token, first_name, last_name, order_ticket_number, status")
         .eq("order_id", orderId);
       if (tickets.length > 0) query = query.gt("order_ticket_number", tickets.length);
       const { data: page, error } = await query
@@ -118,7 +120,8 @@ async function sendTicketEmail(orderId: string, attemptId: string, actorId: stri
       if (!Array.isArray(page)) throw new PreparationError("ticket_data_invalid", "Invalid ticket response.");
       if (page.length === 0) break;
       for (const row of page) {
-        if (!isTicketRow(row) || row.order_ticket_number !== tickets.length + 1 || tickets.length >= order.quantity) {
+        if (!isTicketRow(row) || row.order_ticket_number !== tickets.length + 1 || tickets.length >= order.quantity
+          || (row.status === "refunded") !== (actorId !== null && refundedTicketIds.includes(row.id))) {
           throw new PreparationError("ticket_data_invalid", "Order tickets are incomplete or not eligible for initial email.");
         }
         tickets.push(row);
@@ -127,9 +130,16 @@ async function sendTicketEmail(orderId: string, attemptId: string, actorId: stri
     if (tickets.length !== order.quantity) {
       throw new PreparationError("ticket_data_invalid", "Order tickets are incomplete.");
     }
+    if (tickets.filter((ticket) => ticket.status === "refunded").length !== refundedTicketIds.length) {
+      throw new PreparationError("ticket_data_invalid", "Refunded tickets do not match verified refunds.");
+    }
+    const activeTickets = tickets.filter((ticket) => ticket.status === "issued");
+    if (activeTickets.length === 0) {
+      throw new PreparationError("ticket_data_invalid", "There are no active tickets to resend.");
+    }
 
     const events = new Map<number, Awaited<ReturnType<typeof getCurrentEvent>>>();
-    for (const eventId of new Set(tickets.map((ticket) => ticket.project_id))) {
+    for (const eventId of new Set(activeTickets.map((ticket) => ticket.project_id))) {
       try {
         events.set(eventId, await getCurrentEvent(eventId));
       } catch (error) {
@@ -138,7 +148,7 @@ async function sendTicketEmail(orderId: string, attemptId: string, actorId: stri
     }
     let message: Awaited<ReturnType<typeof renderTicketEmail>>;
     try {
-      message = await renderTicketEmail(tickets.map((ticket) => {
+      message = await renderTicketEmail(activeTickets.map((ticket) => {
         const event = events.get(ticket.project_id);
         if (!event) throw new Error("Missing current event.");
         return {

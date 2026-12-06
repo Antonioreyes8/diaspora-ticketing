@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
-const mocks = vi.hoisted(() => ({ start: vi.fn(), rpc: vi.fn(), order: vi.fn() }));
+const mocks = vi.hoisted(() => ({ start: vi.fn(), rpc: vi.fn(), order: vi.fn(), existing: vi.fn(), ticket: vi.fn(), allocation: vi.fn() }));
 vi.mock("@/lib/ticket-refunds", () => ({ startTestTicketRefund: mocks.start }));
+vi.mock("@/lib/ticket-paid-amounts", () => ({ loadTicketPaidAmounts: mocks.allocation }));
 vi.mock("@/lib/supabase-admin", () => ({ getSupabaseAdmin: () => ({
   rpc: mocks.rpc,
-  from: () => ({ select: () => ({ eq: () => ({ maybeSingle: mocks.order }) }) }),
+  from: (table: string) => ({ select: () => ({ eq: () => ({
+    maybeSingle: table === "ticket_orders" ? mocks.order : table === "ticket_refunds" ? mocks.existing : mocks.ticket,
+  }) }) }),
 }) }));
 import { POST } from "@/app/api/internal/admin/orders/[orderId]/tickets/[ticketId]/refund/route";
 
@@ -29,6 +32,9 @@ describe("internal ticket refund", () => {
     vi.stubEnv("TEST_TICKET_FULFILLMENT_ENABLED", "true");
     mocks.rpc.mockResolvedValue({ data: refundId, error: null });
     mocks.order.mockResolvedValue({ data: { checkout_session_id: "cs_test_checkout" }, error: null });
+    mocks.existing.mockResolvedValue({ data: null, error: null });
+    mocks.ticket.mockResolvedValue({ data: { id: ticketId, order_id: orderId, project_id: 3, order_ticket_number: 1 }, error: null });
+    mocks.allocation.mockResolvedValue({ amountFor: () => 1250 });
     mocks.start.mockResolvedValue("updated");
   });
   afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
@@ -61,6 +67,28 @@ describe("internal ticket refund", () => {
   it("does not reserve a refund for an order in another payment mode", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     mocks.order.mockResolvedValue({ data: { checkout_session_id: "cs_live_checkout" }, error: null });
+    expect((await POST(request(), context)).status).toBe(503);
+    expect(mocks.rpc).not.toHaveBeenCalled();
+  });
+
+  it("rejects a client amount that differs from the verified share", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    expect((await POST(request({ refundId, actorId, amount: 100 }), context)).status).toBe(503);
+    expect(mocks.rpc).not.toHaveBeenCalled();
+  });
+
+  it("continues an existing reservation at its original amount without recalculation", async () => {
+    mocks.existing.mockResolvedValue({ data: {
+      id: refundId, order_id: orderId, ticket_id: ticketId, status: "reserved", amount: 1250,
+    }, error: null });
+    expect((await POST(request(), context)).status).toBe(200);
+    expect(mocks.allocation).not.toHaveBeenCalled();
+    expect(mocks.rpc).toHaveBeenCalledWith("reserve_new_ticket_refund", expect.objectContaining({ p_amount: 1250 }));
+  });
+
+  it("does not submit a zero-value ticket refund", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    mocks.allocation.mockResolvedValue({ amountFor: () => 0 });
     expect((await POST(request(), context)).status).toBe(503);
     expect(mocks.rpc).not.toHaveBeenCalled();
   });

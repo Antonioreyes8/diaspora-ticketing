@@ -19,6 +19,7 @@ const event = {
   slug: null, location: null, img: null,
 };
 const row = {
+  id: "00000000-0000-4000-8000-000000000004",
   project_id: 3, ticket_code: "CODE", qr_token: "secret-token",
   first_name: "Test", last_name: "Buyer", order_ticket_number: 1, status: "issued",
 };
@@ -99,6 +100,20 @@ describe("initial ticket email", () => {
     expect(rpc).toHaveBeenCalledWith("reserve_failed_ticket_email_retry", {
       p_order_id: orderId, p_attempt_id: attemptId, p_requested_by: actorId,
     });
+  });
+
+  it("resends only active tickets after verifying refunded tickets", async () => {
+    const refundedId = "00000000-0000-4000-8000-000000000005";
+    order = { id: orderId, user_email: "buyer@example.com", quantity: 2, status: "fulfilled" };
+    pages = [[row, { ...row, id: refundedId, order_ticket_number: 2, status: "refunded" }], []];
+    await expect(retryFailedTicketEmail(orderId, attemptId, "00000000-0000-4000-8000-000000000003", [refundedId])).resolves.toBe("accepted");
+    expect(mocks.renderTicketEmail.mock.calls[0][0]).toHaveLength(1);
+  });
+
+  it("does not resend if ticket status differs from verified refunds", async () => {
+    pages = [[{ ...row, status: "refunded" }], []];
+    await expect(retryFailedTicketEmail(orderId, attemptId, "00000000-0000-4000-8000-000000000003", [])).rejects.toThrow("preparation failed");
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("does not send if a retry reservation is rejected", async () => {

@@ -1,8 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
-const mocks = vi.hoisted(() => ({ getSupabaseAdmin: vi.fn() }));
+const mocks = vi.hoisted(() => ({ getSupabaseAdmin: vi.fn(), loadAmounts: vi.fn() }));
 vi.mock("@/lib/supabase-admin", () => ({ getSupabaseAdmin: mocks.getSupabaseAdmin }));
+vi.mock("@/lib/ticket-paid-amounts", () => ({ loadTicketPaidAmounts: mocks.loadAmounts }));
 
 import { GET } from "@/app/api/internal/admin/orders/[orderId]/tickets/route";
 
@@ -33,6 +34,7 @@ describe("internal order tickets", () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.loadAmounts.mockResolvedValue({ amountFor: () => 1250 });
     vi.stubEnv("TICKETING_ADMIN_API_TOKEN", token);
     for (const method of [query.select, query.eq, query.order, query.limit, query.or, query.is, query.gt]) {
       method.mockReturnValue(query);
@@ -80,9 +82,18 @@ describe("internal order tickets", () => {
     query.then = (resolve) => resolve({ data: [{ id: ticketId, order_ticket_number: 1 }], error: null });
     refunds.range.mockResolvedValue({ data: [{ id: refundId, ticket_id: ticketId, amount: 1000, status: "unknown" }], error: null });
     expect(await (await GET(request(), context)).json()).toEqual({
-      tickets: [{ id: ticketId, order_ticket_number: 1, refunds: [{ id: refundId, amount: 1000, status: "unknown" }] }],
+      tickets: [{ id: ticketId, order_ticket_number: 1, paid_amount: 1250, refunds: [{ id: refundId, amount: 1000, status: "unknown" }] }],
       nextCursor: null,
     });
+  });
+
+  it("keeps tickets visible but disables refunds when paid amounts cannot be verified", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    query.then = (resolve) => resolve({ data: [{ id: "00000000-0000-0000-0000-000000000002", order_ticket_number: 1 }], error: null });
+    mocks.loadAmounts.mockRejectedValue(new Error("Stripe unavailable"));
+    const body = await (await GET(request(), context)).json();
+    expect(body.tickets[0].paid_amount).toBeNull();
+    vi.restoreAllMocks();
   });
 
   it("rejects malformed cursors without querying", async () => {
