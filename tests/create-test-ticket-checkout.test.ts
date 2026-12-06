@@ -99,7 +99,8 @@ describe("test checkout session creation", () => {
     expect(create).toHaveBeenCalledWith(expect.objectContaining({
       client_reference_id: attemptId,
       metadata: { ticket_checkout_attempt_id: attemptId },
-      success_url: "https://ticketing.example.invalid/checkout/success?session_id={CHECKOUT_SESSION_ID}",
+      success_url: "https://ticketing.example.invalid/ticketing/checkout/success?session_id={CHECKOUT_SESSION_ID}",
+      cancel_url: "https://ticketing.example.invalid/ticketing?checkout=cancelled",
       line_items: [
         expect.objectContaining({ price_data: expect.objectContaining({
           unit_amount: 2500, product_data: expect.objectContaining({ metadata: { ticket_event_id: "3" } }),
@@ -120,6 +121,21 @@ describe("test checkout session creation", () => {
     retrieve.mockResolvedValue(liveSession);
     await expect(createTestTicketCheckout(attemptId)).resolves.toMatchObject({ sessionId: liveSession.id });
     expect(mocks.bind).toHaveBeenCalledWith(attemptId, liveSession.id);
+  });
+
+  it("uses the public ticketing path for Stripe return URLs", async () => {
+    vi.stubEnv("TICKETING_SITE_URL", "https://example.invalid/ticketing");
+    await createTestTicketCheckout(attemptId);
+    expect(create.mock.calls[0][0]).toMatchObject({
+      success_url: "https://example.invalid/ticketing/checkout/success?session_id={CHECKOUT_SESSION_ID}",
+      cancel_url: "https://example.invalid/ticketing?checkout=cancelled",
+    });
+  });
+
+  it("rejects a site URL with an unrelated path", async () => {
+    vi.stubEnv("TICKETING_SITE_URL", "https://example.invalid/other");
+    await expect(createTestTicketCheckout(attemptId)).rejects.toThrow("Invalid TICKETING_SITE_URL");
+    expect(create).not.toHaveBeenCalled();
   });
 
   it("reuses identical parameters after an ambiguous Stripe response", async () => {

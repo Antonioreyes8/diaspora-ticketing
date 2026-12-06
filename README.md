@@ -13,7 +13,8 @@ an ignored local environment file:
   `SUPABASE_SECRET_KEY`: the separate ticketing Supabase project.
 - `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`: credentials for the selected
   Stripe mode. Never share them or use live credentials in local test mode.
-- `MAIN_SITE_URL` and `TICKETING_SITE_URL`: URLs of the two running apps.
+- `MAIN_SITE_URL` and `TICKETING_SITE_URL`: the main site origin and the public
+  ticket store URL (`https://thediasporaproject.org/ticketing` in production).
 - `RESEND_API_KEY` and `RESEND_FROM_EMAIL`: ticket and sold-out emails. The
   API key must also be able to retrieve emails for verification.
 - `TICKETING_ADMIN_API_TOKEN`: a server-only shared token of at least 32
@@ -22,11 +23,11 @@ an ignored local environment file:
 Never commit or share credentials. Checkout and fulfillment are disabled unless
 `TEST_TICKET_CHECKOUT_ENABLED=true` and
 `TEST_TICKET_FULFILLMENT_ENABLED=true`; use them only for a controlled test.
-The webhook endpoint is `/api/webhooks/stripe`. A successful simulated test is
+The standalone webhook endpoint remains `/api/webhooks/stripe`. A successful simulated test is
 not a substitute for testing actual Stripe webhook delivery and recovery.
 For local testing, start the main site in development with
 `TICKETING_SERVICE_URL` set to the local ticketing app's origin. Its `/tickets`
-link then opens the test storefront.
+link then opens the local storefront at `/ticketing`.
 The storefront's home link uses `MAIN_SITE_URL` in development.
 The main site's public ticket pages point to this storefront and its old checkout
 is disabled. `TICKETING_STOREFRONT_URL` can override the HTTPS storefront URL.

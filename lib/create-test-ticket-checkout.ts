@@ -93,7 +93,7 @@ export async function createTestTicketCheckout(attemptId: string) {
     const site = process.env.TICKETING_SITE_URL;
     if (!site) throw new Error("Missing TICKETING_SITE_URL");
     const base = new URL(site);
-    if (base.username || base.password || base.pathname !== "/" || base.search || base.hash
+    if (base.username || base.password || !["/", "/ticketing", "/ticketing/"].includes(base.pathname) || base.search || base.hash
       || (base.protocol !== "https:" && !(base.protocol === "http:" && base.hostname === "localhost"))) {
       throw new Error("Invalid TICKETING_SITE_URL.");
     }
@@ -105,8 +105,8 @@ export async function createTestTicketCheckout(attemptId: string) {
     const request: CheckoutRequest = {
       version: 1,
       expires_at: expiresAt,
-      success_url: `${base.origin}/checkout/success?session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: `${base.origin}/?checkout=cancelled`,
+      success_url: `${base.origin}/ticketing/checkout/success?session_id={CHECKOUT_SESSION_ID}`,
+      cancel_url: `${base.origin}/ticketing?checkout=cancelled`,
       items: events.map((event) => {
         const item = items.get(event.id);
         if (!item) throw new Error("Event does not match checkout items.");

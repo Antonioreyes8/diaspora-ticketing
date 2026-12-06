@@ -105,7 +105,7 @@ export default function TicketShop({ events, checkoutEnabled = false, mode = "te
       const saved = sessionStorage.getItem(key);
       const requestId = reusableRequestId(saved, items, mode) ?? crypto.randomUUID();
       sessionStorage.setItem(key, JSON.stringify({ requestId, items, mode }));
-      const response = await fetch("/api/checkout", {
+      const response = await fetch("/ticketing/api/checkout", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ requestId, items }),

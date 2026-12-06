@@ -1,3 +1,7 @@
 {
-  "crons": []
+  "crons": [],
+  "rewrites": [
+    { "source": "/api/internal/admin/:path*", "destination": "/ticketing/api/internal/admin/:path*" },
+    { "source": "/api/webhooks/stripe", "destination": "/ticketing/api/webhooks/stripe" }
+  ]
 }
