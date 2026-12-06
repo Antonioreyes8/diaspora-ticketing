@@ -23,8 +23,10 @@ an ignored local environment file:
 Never commit or share credentials. Checkout and fulfillment are disabled unless
 `TEST_TICKET_CHECKOUT_ENABLED=true` and
 `TEST_TICKET_FULFILLMENT_ENABLED=true`; use them only for a controlled test.
-The standalone webhook endpoint remains `/api/webhooks/stripe`. A successful simulated test is
-not a substitute for testing actual Stripe webhook delivery and recovery.
+The main site's `/api/tickets/webhook` forwards new ticket events to this
+service. Both services must use the same Stripe webhook signing secret. A
+successful simulated test is not a substitute for testing actual Stripe webhook
+delivery and recovery.
 For local testing, start the main site in development with
 `TICKETING_SERVICE_URL` set to the local ticketing app's origin. Its `/tickets`
 link then opens the local storefront at `/ticketing`.
