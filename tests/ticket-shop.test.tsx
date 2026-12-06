@@ -11,8 +11,8 @@ describe("ticketing storefront", () => {
 
   it("displays ticket pricing while keeping unfinished checkout disabled", () => {
     const html = renderToStaticMarkup(<TicketShop events={[
-      { id: 1, title: "Test event", date: "2027-01-01T12:00:00Z", location: "Venue", image: null, price: 2500, limit: 5 },
-      { id: 2, title: "Unconfigured event", date: "2027-01-01T12:00:00Z", location: null, image: null, price: null, limit: null },
+      { id: 1, title: "Test event", date: "2027-01-01T12:00:00Z", location: "Venue", image: null, price: 2500, remaining: 5 },
+      { id: 2, title: "Unconfigured event", date: "2027-01-01T12:00:00Z", location: null, image: null, price: null, remaining: null },
     ]} />);
     expect(html).toContain("Test event");
     expect(html).toContain("$25.00");
@@ -23,7 +23,7 @@ describe("ticketing storefront", () => {
   it("shows event flyer and description with the original cart controls", () => {
     const html = renderToStaticMarkup(<TicketShop events={[
       { id: 1, title: "Test event", date: "2027-01-01T12:00:00Z", location: "Venue",
-        image: "https://example.invalid/flyer.png", description: "An upcoming event.", price: 2500, limit: 5 },
+        image: "https://example.invalid/flyer.png", description: "An upcoming event.", price: 2500, remaining: 5 },
     ]} />);
     expect(html).toContain('alt="Test event event flyer"');
     expect(html).toContain("An upcoming event.");
@@ -46,18 +46,26 @@ describe("ticketing storefront", () => {
     expect(html).not.toContain("Test mode only");
   });
 
-  it("restores only a valid cart whose events and limits are still available", () => {
-    const events = [{ id: 1, title: "Test", date: "2027-01-01", location: null, image: null, price: 2500, limit: 3 }];
+  it("keeps a valid cart when availability changes so the buyer can update it", () => {
+    const events = [{ id: 1, title: "Test", date: "2027-01-01", location: null, image: null, price: 2500, remaining: 3 }];
     expect(restoreCart(JSON.stringify({ items: [{ event_id: 1, quantity: 2 }] }), events)).toEqual({ 1: 2 });
-    expect(restoreCart(JSON.stringify({ items: [{ event_id: 1, quantity: 4 }] }), events)).toEqual({});
+    expect(restoreCart(JSON.stringify({ items: [{ event_id: 1, quantity: 4 }] }), events)).toEqual({ 1: 4 });
     expect(restoreCart(JSON.stringify({ items: [{ event_id: 2, quantity: 1 }] }), events)).toEqual({});
     expect(restoreCart("bad json", events)).toEqual({});
   });
 
   it("allows an event with no capacity limit", () => {
-    const events = [{ id: 1, title: "Test", date: "2027-01-01", location: null, image: null, price: 2500, limit: null }];
+    const events = [{ id: 1, title: "Test", date: "2027-01-01", location: null, image: null, price: 2500, remaining: null }];
     expect(restoreCart(JSON.stringify({ items: [{ event_id: 1, quantity: 10 }] }), events)).toEqual({ 1: 10 });
     expect(renderToStaticMarkup(<TicketShop events={events} />)).toContain("Add to cart");
+  });
+
+  it("shows a sold-out event with a disabled add-to-cart button", () => {
+    const html = renderToStaticMarkup(<TicketShop events={[
+      { id: 1, title: "Full event", date: "2027-01-01", location: null, image: null, price: 2500, remaining: 0 },
+    ]} checkoutEnabled mode="live" />);
+    expect(html).toContain('disabled="" aria-label="Full event sold out"');
+    expect(html).toContain(">Sold out</button>");
   });
 
   it("does not reuse a test checkout request for live payment", () => {

@@ -82,4 +82,12 @@ describe("test checkout entry", () => {
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({ code: "checkout_expired" });
   });
+
+  it("reports insufficient availability without creating a Stripe checkout", async () => {
+    mocks.rpc.mockResolvedValue({ data: null, error: { code: "P0001", message: "Not enough tickets are available" } });
+    const response = await POST(request({ requestId, items: [{ event_id: 3, quantity: 1 }] }));
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ code: "availability_changed" });
+    expect(mocks.create).not.toHaveBeenCalled();
+  });
 });

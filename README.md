@@ -57,6 +57,9 @@ An event's `capacity` limits its total tickets, rather than a per-order limit;
 the existing `max_tickets_per_order` column is retained for historical
 compatibility but is no longer used for new checkouts. A null capacity is
 unlimited. Availability is checked again after payment.
+The storefront displays sold-out events and refreshes remaining availability
+periodically. Tickets are not reserved in the cart, so availability can still
+change before checkout or payment; the server makes the final capacity checks.
 
 Run `npm test`, `npm run lint`, and `npm run build` to validate changes. The
 rollback-only database checks are in [`supabase/tests`](./supabase/tests).

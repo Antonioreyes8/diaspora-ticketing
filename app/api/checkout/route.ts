@@ -39,6 +39,11 @@ export async function POST(request: Request) {
     const { data: attemptId, error } = await getSupabaseAdmin().rpc("create_ticket_checkout_start", {
       p_request_id: body.requestId.toLowerCase(), p_items: items, p_mode: ticketingMode(),
     });
+    if (error?.code === "P0001" && error.message === "Not enough tickets are available") {
+      return Response.json({ error: "Not enough tickets are available.", code: "availability_changed" }, {
+        status: 409, headers: { "Cache-Control": "no-store" },
+      });
+    }
     if (error || typeof attemptId !== "string" || !uuidPattern.test(attemptId)) {
       throw new Error("Could not prepare checkout.", { cause: error });
     }
