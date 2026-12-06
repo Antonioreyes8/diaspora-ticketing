@@ -122,8 +122,8 @@ describe("initial ticket email", () => {
     }));
   });
 
-  it("marks a documented provider rejection as failed", async () => {
-    fetchMock.mockResolvedValue(Response.json({ name: "validation_error" }, { status: 400 }));
+  it.each([400, 422])("marks a provider validation rejection with status %i as failed", async (status) => {
+    fetchMock.mockResolvedValue(Response.json({ name: "validation_error" }, { status }));
     await expect(sendInitialTicketEmail(orderId, attemptId)).rejects.toThrow("rejected");
     expect(rpc).toHaveBeenLastCalledWith("record_ticket_email_attempt_result", expect.objectContaining({
       p_status: "failed", p_error_code: "provider_rejected",

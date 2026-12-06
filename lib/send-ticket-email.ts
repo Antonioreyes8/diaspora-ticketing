@@ -42,7 +42,7 @@ const rejectedNames = new Map<number, string[]>([
   [400, ["invalid_idempotency_key", "validation_error"]],
   [401, ["missing_api_key", "restricted_api_key", "validation_error"]],
   [403, ["invalid_permission", "restricted_api_key", "suspended_api_key", "validation_error"]],
-  [422, ["invalid_attachment", "invalid_parameter", "missing_required_field", "missing_required_parameter"]],
+  [422, ["invalid_attachment", "invalid_parameter", "missing_required_field", "missing_required_parameter", "validation_error"]],
   [429, ["daily_quota_exceeded", "monthly_quota_exceeded", "rate_limit_exceeded"]],
 ]);
 
