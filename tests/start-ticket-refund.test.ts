@@ -9,7 +9,7 @@ import { startTestTicketRefund } from "@/lib/ticket-refunds";
 const refundId = "00000000-0000-4000-8000-000000000001";
 const orderId = "00000000-0000-4000-8000-000000000002";
 const attemptId = "00000000-0000-4000-8000-000000000003";
-const refund = { id: refundId, order_id: orderId, amount: 2500, version: 0, status: "reserved", stripe_refund_id: null };
+const refund = { id: refundId, order_id: orderId, kind: "ticket", amount: 2500, version: 0, status: "reserved", stripe_refund_id: null };
 const order = {
   id: orderId, status: "fulfilled", checkout_attempt_id: attemptId, checkout_session_id: "cs_test_checkout",
   stripe_payment_intent_id: "pi_test", amount_total: 5000, currency: "usd",

@@ -52,7 +52,7 @@ describe("test payment processing", () => {
         select: () => ({ eq: () => ({ maybeSingle: async () => ({
           data: table === "ticket_orders" ? order
             : table === "ticket_email_attempts" ? emailAttempt
-            : { id: refundId, order_id: orderId, status: refundStatus },
+            : { id: refundId, order_id: orderId, status: refundStatus, kind: "capacity" },
           error: null,
         }) }) }),
       }),

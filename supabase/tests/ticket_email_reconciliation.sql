@@ -54,7 +54,8 @@ begin
   end if;
   if public.reconcile_ticket_email_acceptance(v_unknown, 'email_2', 'test@example.invalid') <> 'already_current'
     or (select ticket_email_id from public.ticket_orders where id = v_order_id) <> 'email_2'
-    or (select count(*) from public.ticket_email_attempt_events where attempt_id = v_unknown and status = 'accepted') <> 1 then
+    or (select jsonb_array_length(status_history) from public.ticket_email_attempts where id = v_unknown) <> 3
+    or (select status_history -> 2 ->> 'status' from public.ticket_email_attempts where id = v_unknown) <> 'accepted' then
     raise exception 'Unknown acceptance was not reconciled idempotently';
   end if;
 

@@ -10,14 +10,16 @@ declare
   v_order uuid;
   v_refund uuid;
   v_again uuid;
+  v_ticket uuid;
+  v_ticket_refund uuid := gen_random_uuid();
   v_outcome text;
   v_caught boolean;
 begin
   if has_function_privilege('anon', 'public.reserve_capacity_refund(uuid)', 'execute')
     or has_function_privilege('authenticated', 'public.reserve_capacity_refund(uuid)', 'execute')
     or not has_function_privilege('service_role', 'public.reserve_capacity_refund(uuid)', 'execute')
-    or has_table_privilege('service_role', 'public.capacity_refunds', 'insert')
-    or not has_table_privilege('service_role', 'public.capacity_refunds', 'select') then
+    or has_table_privilege('service_role', 'public.ticket_refunds', 'insert')
+    or not has_table_privilege('service_role', 'public.ticket_refunds', 'select') then
     raise exception 'Unexpected capacity refund permissions';
   end if;
 
@@ -53,28 +55,58 @@ begin
   execute 'reset role';
   if v_outcome <> 'reserved' or v_refund is null
     or not exists (
-      select 1 from public.capacity_refunds
+      select 1 from public.ticket_refunds
       where id = v_refund and order_id = v_order and amount = 5000
         and payment_intent_id = 'pi_test_' || v_sold_out and status = 'reserved'
     )
-    or (select count(*) from public.capacity_refund_events where refund_id = v_refund) <> 1
+    or (select jsonb_array_length(status_history) from public.ticket_refunds where id = v_refund) <> 1
     or exists (select 1 from public.tickets where order_id = v_order) then
     raise exception 'Sold-out order refund reservation was incorrect';
   end if;
   select outcome, refund_id into v_outcome, v_again from public.reserve_capacity_refund(v_order);
   if v_outcome <> 'already_reserved' or v_again <> v_refund
-    or (select count(*) from public.capacity_refund_events where refund_id = v_refund) <> 1 then
+    or (select jsonb_array_length(status_history) from public.ticket_refunds where id = v_refund) <> 1 then
     raise exception 'Retry created another refund reservation';
   end if;
 
   select id into v_order from public.ticket_orders where checkout_attempt_id = v_free;
   select outcome, refund_id into v_outcome, v_again from public.reserve_capacity_refund(v_order);
   if v_outcome <> 'no_payment_required' or v_again is not null
-    or exists (select 1 from public.capacity_refunds where order_id = v_order) then
+    or exists (select 1 from public.ticket_refunds where order_id = v_order) then
     raise exception 'Zero-total order created a refund';
   end if;
 
   select id into v_order from public.ticket_orders where checkout_attempt_id = v_fulfilled;
+  select id into v_ticket from public.tickets where order_id = v_order limit 1;
+  perform public.reserve_ticket_refund(v_ticket_refund, v_order, v_ticket, gen_random_uuid(), 1000);
+  v_caught := false;
+  begin
+    perform public.claim_capacity_refund(v_ticket_refund);
+  exception when raise_exception then v_caught := true;
+  end;
+  if not v_caught then raise exception 'Ticket refund accepted as a capacity refund'; end if;
+  v_caught := false;
+  begin
+    perform public.claim_ticket_refund(v_refund);
+  exception when raise_exception then v_caught := true;
+  end;
+  if not v_caught then raise exception 'Capacity refund accepted as a ticket refund'; end if;
+  v_caught := false;
+  begin
+    insert into public.ticket_refunds (id, order_id, kind, amount, payment_intent_id, currency)
+    select gen_random_uuid(), order_id, 'capacity', amount, payment_intent_id, currency
+    from public.ticket_refunds where id = v_refund;
+  exception when unique_violation then v_caught := true;
+  end;
+  if not v_caught then raise exception 'Duplicate capacity refund accepted'; end if;
+  v_caught := false;
+  begin
+    insert into public.ticket_refunds (id, order_id, kind, ticket_id, requested_by, amount, ticket_status_at_request)
+    values (gen_random_uuid(), v_order, 'capacity', v_ticket, gen_random_uuid(), 1000, 'issued');
+  exception when check_violation then v_caught := true;
+  end;
+  if not v_caught then raise exception 'Invalid refund kind fields accepted'; end if;
+
   v_caught := false;
   begin
     perform public.reserve_capacity_refund(v_order);

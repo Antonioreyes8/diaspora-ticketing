@@ -12,7 +12,7 @@ begin
   if has_function_privilege('anon', 'public.admin_reconcile_ticket_email_acceptance(uuid,uuid,text,text,uuid)', 'execute')
     or has_function_privilege('authenticated', 'public.admin_reconcile_ticket_email_acceptance(uuid,uuid,text,text,uuid)', 'execute')
     or not has_function_privilege('service_role', 'public.admin_reconcile_ticket_email_acceptance(uuid,uuid,text,text,uuid)', 'execute')
-    or has_table_privilege('service_role', 'public.ticket_email_reconciliation_actions', 'insert') then
+    or has_table_privilege('service_role', 'public.ticket_email_attempts', 'update') then
     raise exception 'Unexpected reconciliation audit permissions';
   end if;
 
@@ -36,7 +36,8 @@ begin
     );
   exception when raise_exception then v_caught := true;
   end;
-  if not v_caught or exists (select 1 from public.ticket_email_reconciliation_actions where attempt_id = v_attempt) then
+  if not v_caught or (select jsonb_array_length(reconciliation_history)
+    from public.ticket_email_attempts where id = v_attempt) <> 0 then
     raise exception 'Mismatched order changed or audited an attempt';
   end if;
 
@@ -46,15 +47,18 @@ begin
   ) <> 'updated' then raise exception 'Acceptance was not reconciled'; end if;
   execute 'reset role';
   if not exists (
-    select 1 from public.ticket_email_reconciliation_actions
-    where attempt_id = v_attempt and actor_id = v_actor and provider_email_id = 'email_1' and result = 'updated'
+    select 1 from public.ticket_email_attempts as attempt,
+      jsonb_array_elements(attempt.reconciliation_history) as action
+    where attempt.id = v_attempt and action->>'actor_id' = v_actor::text
+      and action->>'provider_email_id' = 'email_1' and action->>'result' = 'updated'
   ) or (select ticket_email_status from public.ticket_orders where id = v_order_id) <> 'accepted' then
     raise exception 'Acceptance and actor were not recorded';
   end if;
   if public.admin_reconcile_ticket_email_acceptance(
     v_order_id, v_attempt, 'email_1', 'test@example.invalid', v_actor
   ) <> 'already_current' then raise exception 'Repeated acceptance was not idempotent'; end if;
-  if (select count(*) from public.ticket_email_reconciliation_actions where attempt_id = v_attempt) <> 2 then
+  if (select jsonb_array_length(reconciliation_history)
+    from public.ticket_email_attempts where id = v_attempt) <> 2 then
     raise exception 'Successful repeated verification was not audited';
   end if;
 end;

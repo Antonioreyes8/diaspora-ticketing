@@ -11,8 +11,7 @@ declare
 begin
   if has_function_privilege('anon', 'public.create_ticket_checkout_start(uuid,jsonb)', 'execute')
     or has_function_privilege('authenticated', 'public.create_ticket_checkout_start(uuid,jsonb)', 'execute')
-    or not has_function_privilege('service_role', 'public.create_ticket_checkout_start(uuid,jsonb)', 'execute')
-    or has_table_privilege('service_role', 'public.ticket_checkout_start_requests', 'insert') then
+    or not has_function_privilege('service_role', 'public.create_ticket_checkout_start(uuid,jsonb)', 'execute') then
     raise exception 'Unexpected checkout start permissions';
   end if;
   insert into public.event_sales (event_id, price_usd_cents, capacity, max_tickets_per_order)
@@ -23,7 +22,7 @@ begin
   v_second := public.create_ticket_checkout_start(v_request, v_items);
   execute 'reset role';
   if v_first is distinct from v_second
-    or (select count(*) from public.ticket_checkout_start_requests where request_id = v_request) <> 1
+    or (select count(*) from public.checkout_attempts where checkout_request_id = v_request) <> 1
     or (select count(*) from public.checkout_attempt_items where checkout_attempt_id = v_first) <> 1 then
     raise exception 'Checkout retry created another attempt';
   end if;
@@ -41,8 +40,16 @@ begin
     perform public.create_ticket_checkout_start(gen_random_uuid(), '[]'::jsonb);
   exception when raise_exception then v_caught := true;
   end;
-  if not v_caught or (select count(*) from public.ticket_checkout_start_requests where request_id = v_request) <> 1 then
+  if not v_caught or (select count(*) from public.checkout_attempts where checkout_request_id = v_request) <> 1 then
     raise exception 'Invalid checkout request was accepted';
+  end if;
+  v_caught := false;
+  begin
+    update public.checkout_attempts set checkout_request_items = '[]'::jsonb where id = v_first;
+  exception when raise_exception then v_caught := true;
+  end;
+  if not v_caught then
+    raise exception 'Checkout request was replaced';
   end if;
 end;
 $test$;

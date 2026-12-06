@@ -3,28 +3,16 @@ import { uuidPattern } from "@/lib/admin-api";
 import { getSupabaseAdmin } from "@/lib/supabase-admin";
 
 export async function sendSoldOutNotification(orderId: string) {
-  return sendNotification(orderId, null);
-}
-
-export async function retryFailedSoldOutNotification(orderId: string, attemptId: string, actorId: string) {
-  return sendNotification(orderId, { attemptId, actorId });
-}
-
-async function sendNotification(orderId: string, retry: { attemptId: string; actorId: string } | null) {
-  if (!uuidPattern.test(orderId) || (retry && (!uuidPattern.test(retry.attemptId) || !uuidPattern.test(retry.actorId)))) {
+  if (!uuidPattern.test(orderId)) {
     throw new Error("Invalid sold-out notification identifiers.");
   }
   const db = getSupabaseAdmin();
-  const { data: reservation, error } = await db.rpc(
-    retry ? "reserve_failed_sold_out_notification_retry" : "reserve_sold_out_notification",
-    retry ? { p_order_id: orderId, p_attempt_id: retry.attemptId, p_requested_by: retry.actorId } : { p_order_id: orderId },
-  );
+  const { data: reservation, error } = await db.rpc("reserve_sold_out_notification", { p_order_id: orderId });
   if (error) throw new Error("Could not reserve sold-out notification.", { cause: error });
   if (reservation === "already_exists") {
-    if (retry) return "already_exists";
-    const { data: existing, error: existingError } = await db.from("sold_out_notifications")
-      .select("status").eq("order_id", orderId).single();
-    if (existingError || !existing || existing.status !== "accepted") {
+    const { data: existing, error: existingError } = await db.from("ticket_orders")
+      .select("sold_out_notification_status").eq("id", orderId).single();
+    if (existingError || !existing || existing.sold_out_notification_status !== "accepted") {
       throw new Error("Sold-out notification requires operator review.", { cause: existingError });
     }
     return;
@@ -33,10 +21,7 @@ async function sendNotification(orderId: string, retry: { attemptId: string; act
 
   async function record(status: "accepted" | "failed" | "unknown", providerId: string | null = null) {
     const args = { p_order_id: orderId, p_status: status, p_provider_email_id: providerId };
-    const { data, error: resultError } = await db.rpc(
-      retry ? "record_sold_out_notification_retry" : "record_sold_out_notification",
-      retry ? { ...args, p_attempt_id: retry.attemptId } : args,
-    );
+    const { data, error: resultError } = await db.rpc("record_sold_out_notification", args);
     if (resultError || (data !== "updated" && data !== "already_current")) {
       throw new Error("Could not record sold-out notification outcome.", { cause: resultError });
     }
@@ -62,7 +47,7 @@ async function sendNotification(orderId: string, retry: { attemptId: string; act
       method: "POST",
       headers: {
         Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json",
-        "Idempotency-Key": retry ? `sold-out-retry/${retry.attemptId}` : `sold-out/${orderId}`,
+        "Idempotency-Key": `sold-out/${orderId}`,
       },
       body: JSON.stringify({
         from, to: [order.user_email], subject: "Your ticket order update", text,

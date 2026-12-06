@@ -17,7 +17,8 @@ async function EventList() {
   const events = await getUpcomingEvents();
   const checkoutEnabled = process.env.TEST_TICKET_CHECKOUT_ENABLED === "true"
     && process.env.TEST_TICKET_FULFILLMENT_ENABLED === "true";
-  if (events.length === 0) return <TicketShop events={[]} checkoutEnabled={checkoutEnabled} />;
+  const mainSiteUrl = process.env.NODE_ENV === "development" ? process.env.MAIN_SITE_URL : undefined;
+  if (events.length === 0) return <TicketShop events={[]} checkoutEnabled={checkoutEnabled} mainSiteUrl={mainSiteUrl} />;
 
   const { data: sales, error } = await getSupabaseAdmin()
     .from("event_sales")
@@ -46,5 +47,5 @@ async function EventList() {
       limit: sale?.max_tickets_per_order ?? null,
     };
   });
-  return <TicketShop events={shopEvents} checkoutEnabled={checkoutEnabled} />;
+  return <TicketShop events={shopEvents} checkoutEnabled={checkoutEnabled} mainSiteUrl={mainSiteUrl} />;
 }

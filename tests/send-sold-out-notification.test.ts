@@ -7,11 +7,9 @@ vi.mock("@/lib/supabase-admin", () => ({
     rpc: mocks.rpc, from: () => ({ select: () => ({ eq: () => ({ single: mocks.single }) }) }),
   }),
 }));
-import { retryFailedSoldOutNotification, sendSoldOutNotification } from "@/lib/send-sold-out-notification";
+import { sendSoldOutNotification } from "@/lib/send-sold-out-notification";
 
 const orderId = "00000000-0000-4000-8000-000000000001";
-const attemptId = "00000000-0000-4000-8000-000000000002";
-const actorId = "00000000-0000-4000-8000-000000000003";
 const fetchMock = vi.fn();
 
 describe("sold-out notification", () => {
@@ -51,14 +49,14 @@ describe("sold-out notification", () => {
 
   it("never resends an existing reservation", async () => {
     mocks.rpc.mockResolvedValueOnce({ data: "already_exists", error: null });
-    mocks.single.mockResolvedValueOnce({ data: { status: "accepted" }, error: null });
+    mocks.single.mockResolvedValueOnce({ data: { sold_out_notification_status: "accepted" }, error: null });
     await sendSoldOutNotification(orderId);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it("reports an unresolved existing reservation without resending", async () => {
     mocks.rpc.mockResolvedValueOnce({ data: "already_exists", error: null });
-    mocks.single.mockResolvedValueOnce({ data: { status: "unknown" }, error: null });
+    mocks.single.mockResolvedValueOnce({ data: { sold_out_notification_status: "unknown" }, error: null });
     await expect(sendSoldOutNotification(orderId)).rejects.toThrow("operator review");
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -71,32 +69,4 @@ describe("sold-out notification", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("uses an audited reservation and separate idempotency key for a retry", async () => {
-    mocks.rpc.mockResolvedValueOnce({ data: "created", error: null });
-    expect(await retryFailedSoldOutNotification(orderId, attemptId, actorId)).toBe("accepted");
-    expect(mocks.rpc).toHaveBeenNthCalledWith(1, "reserve_failed_sold_out_notification_retry", {
-      p_order_id: orderId, p_attempt_id: attemptId, p_requested_by: actorId,
-    });
-    expect(fetchMock.mock.calls[0][1].headers["Idempotency-Key"]).toBe(`sold-out-retry/${attemptId}`);
-    expect(mocks.rpc).toHaveBeenLastCalledWith("record_sold_out_notification_retry", {
-      p_order_id: orderId, p_attempt_id: attemptId, p_status: "accepted", p_provider_email_id: "email-id",
-    });
-  });
-
-  it("does not resend an existing retry or a rejected reservation", async () => {
-    mocks.rpc.mockResolvedValueOnce({ data: "already_exists", error: null });
-    expect(await retryFailedSoldOutNotification(orderId, attemptId, actorId)).toBe("already_exists");
-    mocks.rpc.mockResolvedValueOnce({ data: null, error: new Error("not failed") });
-    await expect(retryFailedSoldOutNotification(orderId, attemptId, actorId)).rejects.toThrow("reserve");
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it("leaves an ambiguous retry for review", async () => {
-    mocks.rpc.mockResolvedValueOnce({ data: "created", error: null });
-    fetchMock.mockRejectedValue(new Error("network"));
-    await expect(retryFailedSoldOutNotification(orderId, attemptId, actorId)).rejects.toThrow("unknown");
-    expect(mocks.rpc).toHaveBeenLastCalledWith("record_sold_out_notification_retry", {
-      p_order_id: orderId, p_attempt_id: attemptId, p_status: "unknown", p_provider_email_id: null,
-    });
-  });
 });

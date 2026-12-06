@@ -4,25 +4,23 @@ vi.mock("server-only", () => ({}));
 const mocks = vi.hoisted(() => ({ db: vi.fn(), stripe: vi.fn() }));
 vi.mock("@/lib/supabase-admin", () => ({ getSupabaseAdmin: mocks.db }));
 vi.mock("@/lib/stripe", () => ({ getStripe: mocks.stripe }));
-import { adminReconcileTicketRefund, findTicketRefundCandidates } from "@/lib/ticket-refunds";
+import { adminReconcileTicketRefund } from "@/lib/ticket-refunds";
 
 const orderId = "00000000-0000-4000-8000-000000000001";
 const ticketId = "00000000-0000-4000-8000-000000000002";
 const refundId = "00000000-0000-4000-8000-000000000003";
 const actorId = "00000000-0000-4000-8000-000000000004";
-const record = { id: refundId, order_id: orderId, ticket_id: ticketId, amount: 1250, version: 3, stripe_refund_id: null };
+const record = { id: refundId, order_id: orderId, ticket_id: ticketId, kind: "ticket", amount: 1250, version: 3, stripe_refund_id: null };
 const refund = { id: "re_ticket", metadata: { ticket_refund_id: refundId }, payment_intent: "pi_test", amount: 1250, currency: "usd", status: "succeeded" };
 
 describe("admin ticket refund verification", () => {
   const retrieve = vi.fn();
-  const list = vi.fn();
   const rpc = vi.fn();
   let association: object;
   beforeEach(() => {
     vi.clearAllMocks();
     association = { ...record };
     retrieve.mockResolvedValue(refund);
-    list.mockResolvedValue({ data: [refund], has_more: false });
     rpc.mockResolvedValue({ data: "updated", error: null });
     mocks.db.mockReturnValue({
       rpc, from: (table: string) => ({
@@ -36,14 +34,9 @@ describe("admin ticket refund verification", () => {
       }),
     });
     mocks.stripe.mockReturnValue({
-      refunds: { retrieve, list },
+      refunds: { retrieve },
       paymentIntents: { retrieve: vi.fn().mockResolvedValue({ id: "pi_test", livemode: false, currency: "usd" }) },
     });
-  });
-
-  it("searches only matching refund candidates", async () => {
-    expect(await findTicketRefundCandidates(orderId, ticketId, refundId, null))
-      .toEqual({ candidates: ["re_ticket"], nextCursor: null });
   });
 
   it("verifies and audits the order- and ticket-scoped refund", async () => {

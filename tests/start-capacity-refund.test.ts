@@ -5,12 +5,12 @@ const mocks = vi.hoisted(() => ({ getSupabaseAdmin: vi.fn(), getStripe: vi.fn() 
 vi.mock("@/lib/supabase-admin", () => ({ getSupabaseAdmin: mocks.getSupabaseAdmin }));
 vi.mock("@/lib/stripe", () => ({ getStripe: mocks.getStripe }));
 
-import { findCapacityRefundCandidates, reconcileCapacityRefund, startTestCapacityRefund } from "@/lib/capacity-refunds";
+import { reconcileCapacityRefund, startTestCapacityRefund } from "@/lib/capacity-refunds";
 
 const refundId = "00000000-0000-4000-8000-000000000abc";
 const stripeRefundId = "re_test_refund";
 const record = {
-  id: refundId, payment_intent_id: "pi_test_payment", amount: 7000,
+  id: refundId, order_id: "00000000-0000-4000-8000-000000000001", kind: "capacity", payment_intent_id: "pi_test_payment", amount: 7000,
   currency: "usd", version: 0, stripe_refund_id: null, status: "reserved",
 };
 const payment = {
@@ -88,10 +88,7 @@ describe("test-mode capacity refund initiation", () => {
     expect(stored.status).toBe("unknown");
     await expect(startTestCapacityRefund(refundId)).rejects.toThrow("already started");
     expect(createRefund).toHaveBeenCalledTimes(1);
-    listRefunds.mockResolvedValue({ data: [stripeRefund], has_more: false });
-    const { candidates } = await findCapacityRefundCandidates(refundId, null);
-    expect(candidates).toEqual([stripeRefundId]);
-    await expect(reconcileCapacityRefund(refundId, candidates[0])).resolves.toBe("updated");
+    await expect(reconcileCapacityRefund(refundId, stripeRefundId)).resolves.toBe("updated");
   });
 
   it("permits only one of two concurrent callers to create a refund", async () => {

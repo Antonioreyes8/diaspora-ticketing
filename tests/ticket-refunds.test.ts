@@ -15,6 +15,7 @@ import { reconcileTicketRefund } from "@/lib/ticket-refunds";
 const refundRecord = {
   id: "request-id",
   order_id: "order-id",
+  kind: "ticket",
   amount: 1000,
   version: 3,
   stripe_refund_id: null,
@@ -110,6 +111,16 @@ describe("reconcileTicketRefund", () => {
       .rejects.toThrow("Stripe refund ID does not match");
     expect(retrieve).not.toHaveBeenCalled();
     expect(rpc).not.toHaveBeenCalled();
+  });
+
+  it("does not treat a capacity refund as an individual-ticket refund", async () => {
+    from.mockImplementation(() => ({
+      select: () => ({ eq: () => ({
+        single: async () => ({ data: { ...refundRecord, kind: "capacity" }, error: null }),
+      }) }),
+    }));
+    await expect(reconcileTicketRefund("request-id", "re_test")).rejects.toThrow("Invalid ticket refund record");
+    expect(retrieve).not.toHaveBeenCalled();
   });
 
   it("rejects a live payment without changing the database", async () => {

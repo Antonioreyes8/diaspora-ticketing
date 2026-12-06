@@ -22,9 +22,7 @@ begin
   if has_function_privilege('anon', 'public.admin_reconcile_capacity_refund(uuid,uuid,bigint,text,text,bigint,text,text,uuid)', 'execute')
     or has_function_privilege('authenticated', 'public.admin_reconcile_capacity_refund(uuid,uuid,bigint,text,text,bigint,text,text,uuid)', 'execute')
     or not has_function_privilege('service_role', 'public.admin_reconcile_capacity_refund(uuid,uuid,bigint,text,text,bigint,text,text,uuid)', 'execute')
-    or has_table_privilege('service_role', 'public.capacity_refund_reconciliation_actions', 'insert')
-    or has_table_privilege('service_role', 'public.capacity_refund_reconciliation_actions', 'update')
-    or has_table_privilege('service_role', 'public.capacity_refund_reconciliation_actions', 'delete') then
+    or has_table_privilege('service_role', 'public.ticket_refunds', 'update') then
     raise exception 'Unexpected capacity refund audit permissions';
   end if;
 
@@ -61,8 +59,8 @@ begin
       v_stripe, v_intent, 1999, 'usd', 'pending', v_actor);
   exception when raise_exception then v_caught := true;
   end;
-  if not v_caught or exists (select 1 from public.capacity_refund_reconciliation_actions where refund_id = v_refund)
-    or (select version from public.capacity_refunds where id = v_refund) <> 0 then
+  if not v_caught or (select jsonb_array_length(reconciliation_history) from public.ticket_refunds where id = v_refund) <> 0
+    or (select version from public.ticket_refunds where id = v_refund) <> 0 then
     raise exception 'Invalid reconciliation was recorded';
   end if;
 
@@ -72,9 +70,11 @@ begin
     raise exception 'Pending refund was not reconciled';
   end if;
   execute 'reset role';
-  if not exists (select 1 from public.capacity_refund_reconciliation_actions
-    where refund_id = v_refund and stripe_refund_id = v_stripe
-      and stripe_status = 'pending' and actor_id = v_actor and result = 'updated')
+  if not exists (select 1 from public.ticket_refunds as refund,
+      jsonb_array_elements(refund.reconciliation_history) as action
+    where refund.id = v_refund and action->>'stripe_refund_id' = v_stripe
+      and action->>'stripe_status' = 'pending' and action->>'actor_id' = v_actor::text
+      and action->>'result' = 'updated')
     or (select status from public.ticket_orders where id = v_order) <> 'capacity_exceeded' then
     raise exception 'Pending reconciliation was not audited';
   end if;
@@ -89,7 +89,8 @@ begin
       v_stripe, v_intent, 2000, 'usd', 'succeeded', v_actor);
   exception when raise_exception then v_caught := true;
   end;
-  if not v_caught or (select count(*) from public.capacity_refund_reconciliation_actions where refund_id = v_refund) <> 2 then
+  if not v_caught or (select jsonb_array_length(reconciliation_history)
+    from public.ticket_refunds where id = v_refund) <> 2 then
     raise exception 'Stale verification was accepted or audited';
   end if;
   if public.admin_reconcile_capacity_refund(v_order, v_refund, 1,
@@ -97,12 +98,14 @@ begin
     raise exception 'Successful refund reconciliation was not updated';
   end if;
   if (select status from public.ticket_orders where id = v_order) <> 'refunded'
-    or not exists (select 1 from public.capacity_refund_reconciliation_actions
-      where refund_id = v_refund and stripe_status = 'succeeded' and result = 'updated') then
+    or not exists (select 1 from public.ticket_refunds as refund,
+      jsonb_array_elements(refund.reconciliation_history) as action
+      where refund.id = v_refund and action->>'stripe_status' = 'succeeded'
+        and action->>'result' = 'updated') then
     raise exception 'Successful refund was not recorded and audited';
   end if;
 
-  execute 'create trigger reject_capacity_refund_audit before insert on public.capacity_refund_reconciliation_actions
+  execute 'create trigger reject_capacity_refund_audit before update of reconciliation_history on public.ticket_refunds
     for each row execute function pg_temp.reject_capacity_refund_audit()';
   v_caught := false;
   begin
@@ -110,10 +113,10 @@ begin
       v_stripe, v_intent, 2000, 'usd', 'pending', v_actor);
   exception when raise_exception then v_caught := true;
   end;
-  execute 'drop trigger reject_capacity_refund_audit on public.capacity_refund_reconciliation_actions';
+  execute 'drop trigger reject_capacity_refund_audit on public.ticket_refunds';
   if not v_caught or (select status from public.ticket_orders where id = v_order) <> 'refunded'
-    or (select version from public.capacity_refunds where id = v_refund) <> 2
-    or (select count(*) from public.capacity_refund_reconciliation_actions where refund_id = v_refund) <> 3 then
+    or (select version from public.ticket_refunds where id = v_refund) <> 2
+    or (select jsonb_array_length(reconciliation_history) from public.ticket_refunds where id = v_refund) <> 3 then
     raise exception 'Audit failure did not roll back the refund update';
   end if;
 end;

@@ -91,9 +91,10 @@ export async function processTestTicketPayment(attemptId: string, sessionId: str
         || typeof reservation.refund_id !== "string" || !uuidPattern.test(reservation.refund_id)) {
         throw new Error("Invalid sold-out refund reservation.");
       }
-      const { data: refund, error: refundError } = await db.from("capacity_refunds")
-        .select("id, order_id, status").eq("id", reservation.refund_id).maybeSingle();
+      const { data: refund, error: refundError } = await db.from("ticket_refunds")
+        .select("id, order_id, status, kind").eq("id", reservation.refund_id).maybeSingle();
       if (refundError || !refund || refund.id !== reservation.refund_id || refund.order_id !== order.id
+        || refund.kind !== "capacity"
         || !["reserved", "unknown", "pending", "succeeded", "failed", "canceled"].includes(refund.status)) {
         throw new Error("Could not load sold-out refund.", { cause: refundError });
       }

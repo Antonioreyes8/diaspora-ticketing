@@ -53,7 +53,9 @@ export function restoreCart(saved: string | null, events: ShopEvent[]): Record<n
   }
 }
 
-export default function TicketShop({ events, checkoutEnabled = false }: { events: ShopEvent[]; checkoutEnabled?: boolean }) {
+export default function TicketShop({ events, checkoutEnabled = false, mainSiteUrl = "https://thediasporaproject.org" }: {
+  events: ShopEvent[]; checkoutEnabled?: boolean; mainSiteUrl?: string;
+}) {
   const [editedCart, setCart] = useState<Record<number, number> | null>(null);
   const saved = useSyncExternalStore(subscribeToStorage, savedCheckout, () => null);
   const cart = editedCart ?? restoreCart(saved, events);
@@ -132,7 +134,7 @@ export default function TicketShop({ events, checkoutEnabled = false }: { events
 
   return <div className={styles.shop}>
     <header className={styles.header}>
-      <a href="https://thediasporaproject.org" className={styles.brand}>THE DIASPORA PROJECT</a>
+      <a href={mainSiteUrl} className={styles.brand}>THE DIASPORA PROJECT</a>
       <a href="#cart" className={styles.cartLink}>Cart ({cartCount})</a>
     </header>
     <div className={styles.layout}>

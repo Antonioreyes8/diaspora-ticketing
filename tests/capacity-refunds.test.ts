@@ -12,7 +12,7 @@ const stripeRefundId = "re_test_refund";
 const orderId = "00000000-0000-4000-8000-000000000001";
 const actorId = "00000000-0000-4000-8000-000000000002";
 const record = {
-  id: refundId, payment_intent_id: "pi_test_payment", amount: 7000,
+  id: refundId, order_id: orderId, kind: "capacity", payment_intent_id: "pi_test_payment", amount: 7000,
   currency: "usd", version: 3, stripe_refund_id: null, status: "unknown",
 };
 const stripeRefund = {
@@ -30,12 +30,10 @@ describe("reconcileCapacityRefund", () => {
   const rpc = vi.fn();
   let stored: unknown;
   let databaseError: Error | null;
-  let association: unknown;
 
   beforeEach(() => {
     vi.clearAllMocks();
     stored = { ...record };
-    association = { id: refundId, order_id: orderId };
     databaseError = null;
     retrieveRefund.mockResolvedValue({ ...stripeRefund });
     retrievePayment.mockResolvedValue({ ...payment });
@@ -47,7 +45,6 @@ describe("reconcileCapacityRefund", () => {
     mocks.getSupabaseAdmin.mockReturnValue({
       from: () => ({ select: () => ({ eq: () => ({
         single: async () => ({ data: stored, error: databaseError }),
-        maybeSingle: async () => ({ data: association, error: databaseError }),
       }) }) }),
       rpc,
     });
@@ -103,6 +100,12 @@ describe("reconcileCapacityRefund", () => {
     expect(retrieveRefund).not.toHaveBeenCalled();
   });
 
+  it("does not treat an individual-ticket refund as a capacity refund", async () => {
+    stored = { ...record, kind: "ticket" };
+    await expect(reconcileCapacityRefund(refundId, stripeRefundId)).rejects.toThrow("Invalid capacity refund record");
+    expect(retrieveRefund).not.toHaveBeenCalled();
+  });
+
   it("surfaces database errors and stale outcome conflicts", async () => {
     databaseError = new Error("database unavailable");
     await expect(reconcileCapacityRefund(refundId, stripeRefundId)).rejects.toThrow("Could not load");
@@ -127,7 +130,7 @@ describe("reconcileCapacityRefund", () => {
   });
 
   it("rejects a refund belonging to another order before contacting Stripe", async () => {
-    association = { id: refundId, order_id: actorId };
+    stored = { ...record, order_id: actorId };
     await expect(adminReconcileCapacityRefund(orderId, refundId, stripeRefundId, actorId)).rejects.toThrow("does not belong");
     expect(retrieveRefund).not.toHaveBeenCalled();
     expect(rpc).not.toHaveBeenCalled();

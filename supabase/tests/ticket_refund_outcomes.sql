@@ -46,7 +46,7 @@ begin
   update public.tickets set status = 'checked_in' where id = v_ticket_id;
   v_result := public.record_ticket_refund_outcome(v_refund1, 1, v_stripe1, v_intent, 1000, 'usd', 'pending');
   if v_result <> 'already_current'
-    or (select count(*) from public.ticket_refund_events where refund_id = v_refund1) <> 2 then
+    or (select jsonb_array_length(status_history) from public.ticket_refunds where id = v_refund1) <> 2 then
     raise exception 'Duplicate outcome was not idempotent';
   end if;
 
@@ -67,9 +67,10 @@ begin
   perform public.record_ticket_refund_outcome(v_refund1, 1, v_stripe1, v_intent, 1000, 'usd', 'succeeded');
   if (select status from public.tickets where id = v_ticket_id) <> 'refunded'
     or not exists (
-      select 1 from public.ticket_refund_events
-      where refund_id = v_refund1 and status = 'succeeded'
-        and ticket_status_before_change = 'checked_in'
+      select 1 from public.ticket_refunds as refund,
+        jsonb_array_elements(refund.status_history) as event(value)
+      where refund.id = v_refund1 and event.value ->> 'status' = 'succeeded'
+        and event.value ->> 'ticket_status_before_change' = 'checked_in'
     ) then
     raise exception 'Successful refund did not preserve check-in state';
   end if;

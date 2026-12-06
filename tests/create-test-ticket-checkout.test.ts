@@ -63,20 +63,22 @@ describe("test checkout session creation", () => {
         select: () => ({ eq: () => table === "checkout_attempt_items"
           ? { order: () => ({ limit: async () => ({ data: items, error: null }) }) }
           : { maybeSingle: async () => ({
-            data: table === "checkout_attempts"
-              ? { id: attemptId, stripe_checkout_session_id: bound }
-              : saved === null ? null : { request: saved },
+            data: { id: attemptId, stripe_checkout_session_id: bound, stripe_request: saved },
             error: null,
           }) } }),
-        insert: async (value: { request: unknown }) => {
-          if (insertError) return { error: insertError };
-          if (saved !== null) return { error: { code: "23505" } };
-          saved = structuredClone(value.request);
-          if (loseInsertResponse) return { error: { code: "network_error" } };
-          if (raceInsert) return { error: { code: "23505" } };
-          return { error: null };
-        },
       }),
+      rpc: async (_name: string, value: { p_request: unknown }) => {
+        if (insertError) return { data: null, error: insertError };
+        if (saved === null) {
+          saved = structuredClone(value.p_request);
+          if (raceInsert && saved && typeof saved === "object" && "items" in saved
+            && Array.isArray(saved.items)) {
+            saved.items[0].title = "Concurrent event";
+          }
+        }
+        if (loseInsertResponse) return { data: null, error: { code: "network_error" } };
+        return { data: saved, error: null };
+      },
     });
   });
 
@@ -133,6 +135,7 @@ describe("test checkout session creation", () => {
     raceInsert = true;
     await expect(createTestTicketCheckout(attemptId)).resolves.toMatchObject({ sessionId });
     expect(create).toHaveBeenCalledTimes(1);
+    expect(create.mock.calls[0][0].line_items[0].price_data.product_data.name).toBe("Concurrent event ticket");
   });
 
   it("does not recreate a session after a lost binding response", async () => {

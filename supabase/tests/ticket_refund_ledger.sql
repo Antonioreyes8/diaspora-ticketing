@@ -17,8 +17,7 @@ begin
     or has_function_privilege('authenticated', 'public.reserve_ticket_refund(uuid,uuid,uuid,uuid,bigint)', 'execute')
     or not has_function_privilege('service_role', 'public.reserve_ticket_refund(uuid,uuid,uuid,uuid,bigint)', 'execute')
     or has_table_privilege('service_role', 'public.ticket_refunds', 'insert')
-    or has_table_privilege('service_role', 'public.ticket_refunds', 'update')
-    or has_table_privilege('service_role', 'public.ticket_refund_events', 'insert') then
+    or has_table_privilege('service_role', 'public.ticket_refunds', 'update') then
     raise exception 'Unexpected refund permissions';
   end if;
 
@@ -42,13 +41,13 @@ begin
   if result <> request1
     or (select status from public.tickets where id = ticket1) <> 'checked_in'
     or (select ticket_status_at_request from public.ticket_refunds where id = request1) <> 'checked_in'
-    or (select count(*) from public.ticket_refund_events where refund_id = request1 and status = 'reserved') <> 1 then
+    or (select status_history -> 0 ->> 'status' from public.ticket_refunds where id = request1) <> 'reserved' then
     raise exception 'Refund reservation or checked-in ticket state is incorrect';
   end if;
 
   result := public.reserve_ticket_refund(request1, v_order_id, ticket1, actor_id, 1000);
   if result <> request1
-    or (select count(*) from public.ticket_refund_events where refund_id = request1) <> 1 then
+    or (select jsonb_array_length(status_history) from public.ticket_refunds where id = request1) <> 1 then
     raise exception 'Refund retry was not idempotent';
   end if;
 

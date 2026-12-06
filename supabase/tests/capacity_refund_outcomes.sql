@@ -35,12 +35,12 @@ begin
   v_result := public.record_capacity_refund_outcome(v_refund, 0, v_stripe, v_intent, 2000, 'usd', 'pending');
   execute 'reset role';
   if v_result <> 'updated' or (select status from public.ticket_orders where id = v_order) <> 'capacity_exceeded'
-    or (select version from public.capacity_refunds where id = v_refund) <> 1 then
+    or (select version from public.ticket_refunds where id = v_refund) <> 1 then
     raise exception 'Pending capacity refund was not recorded';
   end if;
   v_result := public.record_capacity_refund_outcome(v_refund, 1, v_stripe, v_intent, 2000, 'usd', 'pending');
   if v_result <> 'already_current'
-    or (select count(*) from public.capacity_refund_events where refund_id = v_refund) <> 2 then
+    or (select jsonb_array_length(status_history) from public.ticket_refunds where id = v_refund) <> 2 then
     raise exception 'Duplicate outcome was not idempotent';
   end if;
 
@@ -79,19 +79,20 @@ begin
 
   perform public.record_capacity_refund_outcome(v_refund, 1, v_stripe, v_intent, 2000, 'USD', 'succeeded');
   if (select status from public.ticket_orders where id = v_order) <> 'refunded'
-    or (select status from public.capacity_refunds where id = v_refund) <> 'succeeded'
+    or (select status from public.ticket_refunds where id = v_refund) <> 'succeeded'
     or exists (select 1 from public.tickets where order_id = v_order) then
     raise exception 'Successful capacity refund was not recorded';
   end if;
   perform public.record_capacity_refund_outcome(v_refund, 2, v_stripe, v_intent, 2000, 'usd', 'requires_action');
   if (select status from public.ticket_orders where id = v_order) <> 'capacity_exceeded'
-    or not exists (select 1 from public.capacity_refunds where id = v_refund
+    or not exists (select 1 from public.ticket_refunds where id = v_refund
       and status = 'pending' and stripe_status = 'requires_action' and version = 3) then
     raise exception 'Reopened refund was not recorded';
   end if;
   perform public.record_capacity_refund_outcome(v_refund, 3, v_stripe, v_intent, 2000, 'usd', 'failed');
   if (select status from public.ticket_orders where id = v_order) <> 'capacity_exceeded'
-    or (select status from public.capacity_refunds where id = v_refund) <> 'failed' then
+    or (select status from public.ticket_refunds where id = v_refund) <> 'failed'
+    or (select status_history -> 4 ->> 'stripe_status' from public.ticket_refunds where id = v_refund) <> 'failed' then
     raise exception 'Failed capacity refund was not recorded';
   end if;
 end;

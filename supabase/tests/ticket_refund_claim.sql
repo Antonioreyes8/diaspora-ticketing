@@ -43,8 +43,10 @@ begin
     2500, 'usd', 'succeeded', v_actor) <> 'already_current' then
     raise exception 'Ticket refund reconciliation failed';
   end if;
-  if not exists (select 1 from public.ticket_refund_reconciliation_actions
-      where refund_id = v_refund1 and actor_id = v_actor and result = 'already_current') then
+  if not exists (select 1 from public.ticket_refunds as refund,
+      jsonb_array_elements(refund.reconciliation_history) as action
+      where refund.id = v_refund1 and action->>'actor_id' = v_actor::text
+        and action->>'result' = 'already_current') then
     raise exception 'Ticket refund reconciliation was not audited';
   end if;
   v_caught := false;

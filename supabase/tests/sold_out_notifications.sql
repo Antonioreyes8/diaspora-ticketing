@@ -5,8 +5,6 @@ declare
   v_checkout uuid;
   v_order uuid;
   v_caught boolean;
-  v_attempt uuid := gen_random_uuid();
-  v_actor uuid := gen_random_uuid();
 begin
   if has_function_privilege('authenticated', 'public.reserve_sold_out_notification(uuid)', 'execute')
     or not has_function_privilege('service_role', 'public.reserve_sold_out_notification(uuid)', 'execute') then
@@ -30,37 +28,9 @@ begin
   exception when raise_exception then v_caught := true;
   end;
   if not v_caught then raise exception 'Unknown notification outcome was overwritten'; end if;
-  v_caught := false;
-  begin
-    perform public.reserve_failed_sold_out_notification_retry(v_order, v_attempt, v_actor);
-  exception when raise_exception then v_caught := true;
-  end;
-  if not v_caught then raise exception 'Unknown outcome was eligible for retry'; end if;
-  update public.sold_out_notifications set status = 'failed' where order_id = v_order;
-  if public.reserve_failed_sold_out_notification_retry(v_order, v_attempt, v_actor) <> 'created'
-    or public.reserve_failed_sold_out_notification_retry(v_order, v_attempt, v_actor) <> 'already_exists' then
-    raise exception 'Notification retry reservation is not idempotent';
+  if public.reserve_sold_out_notification(v_order) <> 'already_exists' then
+    raise exception 'Unknown notification outcome was eligible to resend';
   end if;
-  v_caught := false;
-  begin
-    perform public.reserve_failed_sold_out_notification_retry(v_order, gen_random_uuid(), v_actor);
-  exception when raise_exception then v_caught := true;
-  end;
-  if not v_caught then raise exception 'Concurrent retry was accepted'; end if;
-  if public.record_sold_out_notification_retry(v_order, v_attempt, 'accepted', 'email_retry') <> 'updated'
-    or public.record_sold_out_notification_retry(v_order, v_attempt, 'accepted', 'email_retry') <> 'already_current' then
-    raise exception 'Notification retry outcome not recorded';
-  end if;
-  if not exists (select 1 from public.sold_out_notification_retries
-    where id = v_attempt and requested_by = v_actor and status = 'accepted') then
-    raise exception 'Notification retry audit missing';
-  end if;
-  v_caught := false;
-  begin
-    perform public.reserve_failed_sold_out_notification_retry(v_order, gen_random_uuid(), v_actor);
-  exception when raise_exception then v_caught := true;
-  end;
-  if not v_caught then raise exception 'Accepted notification was eligible for retry'; end if;
 end;
 $test$;
 rollback;

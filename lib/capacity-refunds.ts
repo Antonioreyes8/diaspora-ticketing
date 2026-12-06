@@ -6,6 +6,8 @@ import { getSupabaseAdmin } from "@/lib/supabase-admin";
 
 type CapacityRefund = {
   id: string;
+  order_id: string;
+  kind: "capacity";
   payment_intent_id: string;
   amount: number;
   currency: string;
@@ -17,6 +19,8 @@ type CapacityRefund = {
 function isCapacityRefund(value: unknown): value is CapacityRefund {
   return typeof value === "object" && value !== null
     && "id" in value && typeof value.id === "string"
+    && "order_id" in value && typeof value.order_id === "string" && uuidPattern.test(value.order_id)
+    && "kind" in value && value.kind === "capacity"
     && "payment_intent_id" in value && typeof value.payment_intent_id === "string"
     && value.payment_intent_id.trim().length > 0
     && "amount" in value && typeof value.amount === "number"
@@ -31,8 +35,8 @@ function isCapacityRefund(value: unknown): value is CapacityRefund {
 }
 
 async function loadCapacityRefund(db: ReturnType<typeof getSupabaseAdmin>, refundId: string) {
-  const { data: refund, error } = await db.from("capacity_refunds")
-    .select("id, payment_intent_id, amount, currency, version, stripe_refund_id, status")
+  const { data: refund, error } = await db.from("ticket_refunds")
+    .select("id, order_id, kind, payment_intent_id, amount, currency, version, stripe_refund_id, status")
     .eq("id", refundId).single();
   if (error) throw new Error("Could not load the capacity refund.", { cause: error });
   if (!isCapacityRefund(refund) || refund.id !== refundId) {
@@ -49,42 +53,6 @@ async function loadCapacityPayment(stripe: ReturnType<typeof getStripe>, refund:
     throw new Error("Stripe payment does not match the capacity refund.");
   }
   return payment;
-}
-
-export async function findCapacityRefundCandidates(refundId: string, cursor: string | null) {
-  if (!uuidPattern.test(refundId) || (cursor !== null && !/^re_[A-Za-z0-9_]+$/.test(cursor))) {
-    throw new Error("Invalid capacity refund search.");
-  }
-  refundId = refundId.toLowerCase();
-  const refund = await loadCapacityRefund(getSupabaseAdmin(), refundId);
-  const stripe = getStripe();
-  await loadCapacityPayment(stripe, refund);
-  const page = await stripe.refunds.list({
-    payment_intent: refund.payment_intent_id,
-    limit: 100,
-    ...(cursor ? { starting_after: cursor } : {}),
-  });
-  if (page.data.length > 100) throw new Error("Invalid Stripe refund list.");
-  const ids = new Set<string>();
-  const candidates: string[] = [];
-  for (const candidate of page.data) {
-    if (!/^re_[A-Za-z0-9_]+$/.test(candidate.id) || ids.has(candidate.id)) {
-      throw new Error("Invalid Stripe refund list.");
-    }
-    ids.add(candidate.id);
-    const paymentId = typeof candidate.payment_intent === "string"
-      ? candidate.payment_intent : candidate.payment_intent?.id;
-    if (candidate.metadata?.capacity_refund_id === refund.id
-      && paymentId === refund.payment_intent_id && candidate.amount === refund.amount
-      && candidate.currency === refund.currency) {
-      candidates.push(candidate.id);
-    }
-  }
-  const nextCursor = page.has_more ? page.data.at(-1)?.id : null;
-  if (page.has_more && (!nextCursor || nextCursor === cursor)) {
-    throw new Error("Invalid Stripe refund pagination.");
-  }
-  return { candidates, nextCursor: nextCursor ?? null };
 }
 
 export async function reconcileCapacityRefund(refundId: string, stripeRefundId: string) {
@@ -136,12 +104,8 @@ export async function adminReconcileCapacityRefund(orderId: string, refundId: st
   orderId = orderId.toLowerCase();
   refundId = refundId.toLowerCase();
   const db = getSupabaseAdmin();
-  const { data: association, error } = await db.from("capacity_refunds")
-    .select("id, order_id").eq("id", refundId).maybeSingle();
-  if (error || !association || association.id !== refundId || association.order_id !== orderId) {
-    throw new Error("Capacity refund does not belong to the order.", { cause: error });
-  }
   const refund = await loadCapacityRefund(db, refundId);
+  if (refund.order_id !== orderId) throw new Error("Capacity refund does not belong to the order.");
   const { stripeRefund, paymentIntentId, status } = await verifyCapacityRefund(refund, stripeRefundId);
   const { data: result, error: outcomeError } = await db.rpc("admin_reconcile_capacity_refund", {
     p_order_id: orderId,

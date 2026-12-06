@@ -7,6 +7,7 @@ import { getSupabaseAdmin } from "@/lib/supabase-admin";
 type RefundRecord = {
   id: string;
   order_id: string;
+  kind: "ticket";
   amount: number;
   version: number;
   stripe_refund_id: string | null;
@@ -21,6 +22,7 @@ function isRefundRecord(value: unknown): value is RefundRecord {
   return typeof value === "object" && value !== null
     && "id" in value && typeof value.id === "string"
     && "order_id" in value && typeof value.order_id === "string"
+    && "kind" in value && value.kind === "ticket"
     && "amount" in value && typeof value.amount === "number"
     && Number.isSafeInteger(value.amount) && value.amount > 0
     && "version" in value && typeof value.version === "number"
@@ -40,7 +42,7 @@ export async function startTestTicketRefund(refundId: string) {
   refundId = refundId.toLowerCase();
   const db = getSupabaseAdmin();
   const { data: refund, error } = await db.from("ticket_refunds")
-    .select("id, order_id, amount, version, stripe_refund_id, status").eq("id", refundId).single();
+    .select("id, order_id, kind, amount, version, stripe_refund_id, status").eq("id", refundId).single();
   if (error || !isRefundRecord(refund) || refund.id !== refundId || refund.stripe_refund_id !== null
     || refund.status !== "reserved") {
     throw new Error("Ticket refund is not available to start; review its status.", { cause: error });
@@ -164,35 +166,6 @@ async function loadAdminRefund(orderId: string, ticketId: string, refundId: stri
     || !Number.isSafeInteger(refund.amount) || refund.amount <= 0) {
     throw new Error("Refund does not belong to this order and ticket.", { cause: error });
   }
-  const { data: order, error: orderError } = await db.from("ticket_orders")
-    .select("stripe_payment_intent_id, currency").eq("id", orderId.toLowerCase()).single();
-  if (orderError || !isOrderRecord(order)) throw new Error("Could not load refund order.", { cause: orderError });
-  return { refund, order };
-}
-
-export async function findTicketRefundCandidates(orderId: string, ticketId: string, refundId: string, cursor: string | null) {
-  if (cursor !== null && !/^re_[A-Za-z0-9_]+$/.test(cursor)) throw new Error("Invalid refund cursor.");
-  const { refund, order } = await loadAdminRefund(orderId, ticketId, refundId);
-  const stripe = getStripe();
-  const payment = await stripe.paymentIntents.retrieve(order.stripe_payment_intent_id);
-  if (payment.id !== order.stripe_payment_intent_id || payment.livemode !== false || payment.currency !== order.currency) {
-    throw new Error("Stripe payment does not match the refund order.");
-  }
-  const page = await stripe.refunds.list({
-    payment_intent: payment.id, limit: 100, ...(cursor ? { starting_after: cursor } : {}),
-  });
-  const seen = new Set<string>();
-  const candidates: string[] = [];
-  for (const candidate of page.data) {
-    if (!/^re_[A-Za-z0-9_]+$/.test(candidate.id) || seen.has(candidate.id)) throw new Error("Invalid Stripe refund list.");
-    seen.add(candidate.id);
-    const paymentId = typeof candidate.payment_intent === "string" ? candidate.payment_intent : candidate.payment_intent?.id;
-    if (candidate.metadata?.ticket_refund_id === refund.id && paymentId === payment.id
-      && candidate.amount === refund.amount && candidate.currency === order.currency) candidates.push(candidate.id);
-  }
-  const nextCursor = page.has_more ? page.data.at(-1)?.id : null;
-  if (page.has_more && (!nextCursor || nextCursor === cursor)) throw new Error("Invalid Stripe refund pagination.");
-  return { candidates, nextCursor: nextCursor ?? null };
 }
 
 export async function adminReconcileTicketRefund(
@@ -216,7 +189,7 @@ async function reconcileRefund(
   const supabase = getSupabaseAdmin();
   const { data: refund, error: refundError } = await supabase
     .from("ticket_refunds")
-    .select("id, order_id, amount, version, stripe_refund_id")
+    .select("id, order_id, kind, amount, version, stripe_refund_id")
     .eq("id", refundId)
     .single();
 

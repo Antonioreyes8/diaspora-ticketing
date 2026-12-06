@@ -37,7 +37,7 @@ begin
     perform public.claim_capacity_refund(v_refund);
   exception when raise_exception then v_caught := true;
   end;
-  if not v_caught or (select status from public.capacity_refunds where id = v_refund) <> 'reserved' then
+  if not v_caught or (select status from public.ticket_refunds where id = v_refund) <> 'reserved' then
     raise exception 'Mismatched order was claimed';
   end if;
   update public.ticket_orders set amount_total = 2000 where id = v_order;
@@ -46,25 +46,29 @@ begin
   v_result := public.claim_capacity_refund(v_refund);
   execute 'reset role';
   if v_result <> 'claimed' or not exists (
-    select 1 from public.capacity_refunds where id = v_refund and status = 'unknown' and version = 1
-  ) or (select count(*) from public.capacity_refund_events where refund_id = v_refund) <> 2 then
+    select 1 from public.ticket_refunds where id = v_refund and status = 'unknown' and version = 1
+  ) or (select jsonb_array_length(status_history) from public.ticket_refunds where id = v_refund) <> 2 then
     raise exception 'Claim was not recorded';
   end if;
   if public.claim_capacity_refund(v_refund) <> 'already_started'
-    or (select count(*) from public.capacity_refund_events where refund_id = v_refund) <> 2 then
+    or (select jsonb_array_length(status_history) from public.ticket_refunds where id = v_refund) <> 2 then
     raise exception 'Refund was claimed more than once';
+  end if;
+  if (select status_history -> 0 ->> 'status' from public.ticket_refunds where id = v_refund) <> 'reserved'
+    or (select status_history -> 1 ->> 'status' from public.ticket_refunds where id = v_refund) <> 'unknown' then
+    raise exception 'Capacity refund status history is incorrect';
   end if;
 
   perform public.record_capacity_refund_outcome(v_refund, 1, v_stripe, v_intent, 2000, 'usd', 'pending');
   if public.claim_capacity_refund(v_refund) <> 'already_started'
-    or (select version from public.capacity_refunds where id = v_refund) <> 2 then
+    or (select version from public.ticket_refunds where id = v_refund) <> 2 then
     raise exception 'Known refund could be started again';
   end if;
   perform public.record_capacity_refund_outcome(v_refund, 2, v_stripe, v_intent, 2000, 'usd', 'succeeded');
   if (select status from public.ticket_orders where id = v_order) <> 'refunded'
-    or (select status from public.capacity_refunds where id = v_refund) <> 'succeeded'
+    or (select status from public.ticket_refunds where id = v_refund) <> 'succeeded'
     or exists (select 1 from public.tickets where order_id = v_order)
-    or (select count(*) from public.capacity_refunds where order_id = v_order) <> 1 then
+    or (select count(*) from public.ticket_refunds where order_id = v_order) <> 1 then
     raise exception 'Sold-out refund flow did not finish correctly';
   end if;
 end;

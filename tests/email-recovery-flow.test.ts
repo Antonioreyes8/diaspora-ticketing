@@ -5,7 +5,6 @@ const mocks = vi.hoisted(() => ({ getSupabaseAdmin: vi.fn() }));
 vi.mock("@/lib/supabase-admin", () => ({ getSupabaseAdmin: mocks.getSupabaseAdmin }));
 
 import { sendInitialTicketEmail } from "@/lib/send-ticket-email";
-import { GET as findCandidates } from "@/app/api/internal/admin/orders/[orderId]/email-candidates/route";
 import { POST as verifyCandidate } from "@/app/api/internal/admin/orders/[orderId]/email-reconciliation/route";
 
 const orderId = "00000000-0000-4000-8000-000000000001";
@@ -21,7 +20,7 @@ function verificationRequest(id: string) {
   return new Request("https://ticketing.example/api/internal/reconcile", {
     method: "POST",
     headers: { authorization: `Bearer ${token}` },
-    body: JSON.stringify({ attemptId, emailId: id, actorId }),
+    body: JSON.stringify({ emailId: id, actorId }),
   });
 }
 
@@ -128,12 +127,6 @@ describe("simulated ticket email recovery", () => {
         sentPayload = JSON.parse(String(init.body));
         throw new DOMException("Simulated lost response", "TimeoutError");
       }
-      if (url.origin === "https://api.resend.com" && url.pathname === "/emails") {
-        return Response.json({
-          object: "list", has_more: false, data: providerAccepted
-            ? [{ id: otherId, to: [recipient] }, { id: emailId, to: [recipient] }] : [],
-        });
-      }
       if (url.origin === "https://api.resend.com" && url.pathname.startsWith("/emails/")) {
         if (!providerAccepted) return Response.json({}, { status: 404 });
         const id = url.pathname.split("/").at(-1);
@@ -151,7 +144,7 @@ describe("simulated ticket email recovery", () => {
     vi.unstubAllGlobals();
   });
 
-  it("finds and verifies an accepted email after its response is lost, without resending", async () => {
+  it("verifies an accepted email after its response is lost, without resending", async () => {
     await expect(sendInitialTicketEmail(orderId, attemptId)).rejects.toThrow("outcome is unknown");
     expect(status).toBe("unknown");
     expect(idempotencyKey).toBe(`ticket-email/${attemptId}`);
@@ -163,10 +156,6 @@ describe("simulated ticket email recovery", () => {
     });
     expect(await sendInitialTicketEmail(orderId, attemptId)).toBe("already_exists");
 
-    const search = await findCandidates(new Request("https://ticketing.example/search", {
-      headers: { authorization: `Bearer ${token}` },
-    }), context);
-    expect(await search.json()).toEqual({ attemptId, candidates: [otherId, emailId], nextCursor: null });
     expect((await verifyCandidate(verificationRequest(otherId), context)).status).toBe(422);
     expect(status).toBe("unknown");
     expect(audit).toEqual([]);
@@ -181,10 +170,6 @@ describe("simulated ticket email recovery", () => {
   it("leaves a missing or unverified provider record unresolved", async () => {
     providerAccepted = false;
     await expect(sendInitialTicketEmail(orderId, attemptId)).rejects.toThrow("outcome is unknown");
-    const search = await findCandidates(new Request("https://ticketing.example/search", {
-      headers: { authorization: `Bearer ${token}` },
-    }), context);
-    expect(await search.json()).toEqual({ attemptId, candidates: [], nextCursor: null });
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     expect((await verifyCandidate(verificationRequest(emailId), context)).status).toBe(503);
     log.mockRestore();
@@ -193,14 +178,16 @@ describe("simulated ticket email recovery", () => {
     expect(providerSends).toBe(1);
   });
 
+  it("does not verify an email when the order has no unresolved attempt", async () => {
+    expect((await verifyCandidate(verificationRequest(emailId), context)).status).toBe(409);
+    expect(audit).toEqual([]);
+    expect(providerSends).toBe(0);
+  });
+
   it("can verify an attempt left pending when recording the timeout fails", async () => {
     outcomeRecordingFails = true;
     await expect(sendInitialTicketEmail(orderId, attemptId)).rejects.toThrow("remains unresolved");
     expect(status).toBe("pending");
-    const search = await findCandidates(new Request("https://ticketing.example/search", {
-      headers: { authorization: `Bearer ${token}` },
-    }), context);
-    expect(await search.json()).toMatchObject({ attemptId, candidates: [otherId, emailId] });
     expect((await verifyCandidate(verificationRequest(emailId), context)).status).toBe(200);
     expect(status).toBe("accepted");
     expect(audit).toEqual([{ actor: actorId, providerId: emailId }]);

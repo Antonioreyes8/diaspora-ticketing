@@ -20,7 +20,6 @@ import { POST as startCheckout } from "@/app/api/checkout/route";
 import { processTestTicketPayment } from "@/lib/process-test-ticket-payment";
 import { verifyTicketCheckout } from "@/lib/verify-ticket-checkout";
 import {
-  findCapacityRefundCandidates,
   reconcileCapacityRefund,
   startTestCapacityRefund,
 } from "@/lib/capacity-refunds";
@@ -79,7 +78,7 @@ describe("simulated checkout creation and verification", () => {
         select: () => ({ eq: () => ({
           maybeSingle: async () => ({
             data: table === "checkout_attempts"
-              ? { id: attemptId, stripe_checkout_session_id: bound }
+              ? { id: attemptId, stripe_checkout_session_id: bound, stripe_request: storedRequest }
               : storedRequest === null ? null : { request: storedRequest },
             error: null,
           }),
@@ -89,11 +88,6 @@ describe("simulated checkout creation and verification", () => {
           }),
           order: () => ({ limit: async () => ({ data: items, error: null }) }),
         }) }),
-        insert: async (value: { request: unknown }) => {
-          if (storedRequest !== null) return { error: { code: "23505" } };
-          storedRequest = structuredClone(value.request);
-          return { error: null };
-        },
         update: (value: { stripe_checkout_session_id: string }) => ({
           eq: () => ({ is: () => ({ select: () => ({
             maybeSingle: async () => {
@@ -108,7 +102,11 @@ describe("simulated checkout creation and verification", () => {
           }) }) }),
         }),
       }),
-      rpc,
+      rpc: async (name: string, args: { p_request: unknown }) => {
+        if (name !== "reserve_checkout_request") return rpc(name, args);
+        if (storedRequest === null) storedRequest = structuredClone(args.p_request);
+        return { data: storedRequest, error: null };
+      },
     });
 
     create.mockImplementation(async (
@@ -330,7 +328,7 @@ describe("simulated checkout creation and verification", () => {
     const stripeRefundId = "re_test_capacity";
     const order = { status: "new", amount: 0, ticketCount: 0 };
     const reservation = {
-      id: refundId, payment_intent_id: paymentId, amount: 0, currency: "usd",
+      id: refundId, order_id: orderId, kind: "capacity", payment_intent_id: paymentId, amount: 0, currency: "usd",
       version: 0, stripe_refund_id: null, status: "reserved",
     };
     let providerRefund: {
@@ -388,7 +386,7 @@ describe("simulated checkout creation and verification", () => {
     });
     mocks.getSupabaseAdmin.mockReturnValue({
       from: (table: string) => {
-        if (table !== "capacity_refunds") throw new Error("Unexpected table");
+        if (table !== "ticket_refunds") throw new Error("Unexpected table");
         return { select: () => ({ eq: () => ({
           single: async () => ({ data: { ...reservation }, error: null }),
         }) }) };
@@ -422,9 +420,7 @@ describe("simulated checkout creation and verification", () => {
     await expect(startTestCapacityRefund(refundId)).rejects.toThrow("outcome is unknown");
     expect(reservation.status).toBe("unknown");
     await expect(startTestCapacityRefund(refundId)).rejects.toThrow("already started");
-    const { candidates } = await findCapacityRefundCandidates(refundId, null);
-    expect(candidates).toEqual([stripeRefundId]);
-    await expect(reconcileCapacityRefund(refundId, candidates[0])).resolves.toBe("updated");
+    await expect(reconcileCapacityRefund(refundId, stripeRefundId)).resolves.toBe("updated");
     expect(createRefund).toHaveBeenCalledTimes(1);
     expect(createRefund.mock.calls[0][0].amount).toBe(7000);
     expect(order.status).toBe("refunded");

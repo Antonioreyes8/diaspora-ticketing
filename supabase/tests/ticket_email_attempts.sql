@@ -17,8 +17,7 @@ begin
     or has_function_privilege('authenticated', 'public.record_ticket_email_attempt_result(uuid,text,text,text)', 'execute')
     or not has_function_privilege('service_role', 'public.reserve_ticket_email_attempt(uuid,uuid,uuid)', 'execute')
     or not has_function_privilege('service_role', 'public.record_ticket_email_attempt_result(uuid,text,text,text)', 'execute')
-    or has_table_privilege('service_role', 'public.ticket_email_attempts', 'insert')
-    or has_table_privilege('service_role', 'public.ticket_email_attempt_events', 'insert') then
+    or has_table_privilege('service_role', 'public.ticket_email_attempts', 'insert') then
     raise exception 'Unexpected email attempt permissions';
   end if;
 
@@ -38,7 +37,7 @@ begin
   execute 'reset role';
   if v_result <> 'created' or
     public.reserve_ticket_email_attempt(v_initial, v_order_id, null) <> 'already_exists'
-    or (select count(*) from public.ticket_email_attempt_events where attempt_id = v_initial) <> 1 then
+    or (select jsonb_array_length(status_history) from public.ticket_email_attempts where id = v_initial) <> 1 then
     raise exception 'Initial email reservation was not idempotent';
   end if;
 
@@ -66,6 +65,7 @@ begin
   perform public.record_ticket_email_attempt_result(v_initial, 'failed', null, 'provider_rejected');
   if (select ticket_email_status from public.ticket_orders where id = v_order_id) <> 'failed'
     or (select ticket_email_error_code from public.ticket_orders where id = v_order_id) <> 'provider_rejected'
+    or (select status_history -> 1 ->> 'error_code' from public.ticket_email_attempts where id = v_initial) <> 'provider_rejected'
     or public.record_ticket_email_attempt_result(v_initial, 'failed', null, 'provider_rejected') <> 'already_current' then
     raise exception 'Failed email result was not recorded idempotently';
   end if;

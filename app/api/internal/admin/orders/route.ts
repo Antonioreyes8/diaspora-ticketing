@@ -34,7 +34,7 @@ export async function GET(request: Request) {
   const db = getSupabaseAdmin();
   let query = db
     .from("ticket_orders")
-    .select("id, created_at, user_email, quantity, amount_total, currency, status, ticket_email_status")
+    .select("id, created_at, user_email, quantity, amount_total, currency, status, ticket_email_status, sold_out_notification_status")
     .order("created_at", { ascending: false })
     .order("id", { ascending: false })
     .limit(pageSize + 1);
@@ -56,11 +56,17 @@ export async function GET(request: Request) {
 
   const orders = data.slice(0, pageSize);
   const refunds = new Map<string, { status: string; stripe_status: string | null }>();
-  const notifications = new Map<string, string>();
+  for (const order of orders) {
+    if (order.sold_out_notification_status !== null
+      && !["pending", "accepted", "failed", "unknown"].includes(order.sold_out_notification_status)) {
+      console.error("Invalid sold-out notification status");
+      return adminResponse({ error: "Could not load orders" }, 500);
+    }
+  }
   if (orders.length > 0) {
     const orderIds = orders.map((order) => order.id);
-    const { data: refundRows, error: refundError } = await db.from("capacity_refunds")
-      .select("order_id, status, stripe_status").in("order_id", orderIds);
+    const { data: refundRows, error: refundError } = await db.from("ticket_refunds")
+      .select("order_id, status, stripe_status").eq("kind", "capacity").in("order_id", orderIds);
     if (refundError || !refundRows) {
       console.error("Could not load capacity refund statuses", refundError);
       return adminResponse({ error: "Could not load orders" }, 500);
@@ -72,22 +78,6 @@ export async function GET(request: Request) {
         return adminResponse({ error: "Could not load orders" }, 500);
       }
       refunds.set(refund.order_id, { status: refund.status, stripe_status: refund.stripe_status });
-    }
-    const { data: notificationRows, error: notificationError } = await db.from("sold_out_notifications")
-      .select("order_id, status").in("order_id", orderIds);
-    if (notificationError || !notificationRows) {
-      console.error("Could not load sold-out notification statuses", notificationError);
-      return adminResponse({ error: "Could not load orders" }, 500);
-    }
-    for (const notification of notificationRows) {
-      if (typeof notification.order_id !== "string" || !orderIds.includes(notification.order_id)
-        || typeof notification.status !== "string"
-        || !["pending", "accepted", "failed", "unknown"].includes(notification.status)
-        || notifications.has(notification.order_id)) {
-        console.error("Invalid sold-out notification status");
-        return adminResponse({ error: "Could not load orders" }, 500);
-      }
-      notifications.set(notification.order_id, notification.status);
     }
   }
   let nextCursor: string | null = null;
@@ -103,7 +93,6 @@ export async function GET(request: Request) {
   return adminResponse({
     orders: orders.map((order) => ({
       ...order, capacity_refund: refunds.get(order.id) ?? null,
-      sold_out_notification_status: notifications.get(order.id) ?? null,
     })),
     nextCursor,
     ...(attention ? { filter: attention } : {}),

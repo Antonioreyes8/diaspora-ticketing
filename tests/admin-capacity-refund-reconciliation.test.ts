@@ -1,8 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("server-only", () => ({}));
-const mocks = vi.hoisted(() => ({ reconcile: vi.fn() }));
+const mocks = vi.hoisted(() => ({ reconcile: vi.fn(), lookup: vi.fn() }));
 vi.mock("@/lib/capacity-refunds", () => ({ adminReconcileCapacityRefund: mocks.reconcile }));
+vi.mock("@/lib/supabase-admin", () => ({
+  getSupabaseAdmin: () => ({
+    from: () => ({ select: () => ({ eq: () => ({ eq: () => ({ maybeSingle: mocks.lookup }) }) }) }),
+  }),
+}));
 import { POST } from "@/app/api/internal/admin/orders/[orderId]/capacity-refund-reconciliation/route";
 
 const orderId = "00000000-0000-4000-8000-000000000001";
@@ -24,6 +29,7 @@ describe("internal capacity refund reconciliation", () => {
     vi.clearAllMocks();
     vi.stubEnv("TICKETING_ADMIN_API_TOKEN", token);
     mocks.reconcile.mockResolvedValue("updated");
+    mocks.lookup.mockResolvedValue({ data: { id: refundId, order_id: orderId }, error: null });
   });
   afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
@@ -39,6 +45,18 @@ describe("internal capacity refund reconciliation", () => {
     expect(await result.json()).toEqual({ result: "updated" });
     expect(mocks.reconcile).toHaveBeenCalledWith(orderId, refundId, "re_one", actorId);
     expect(result.headers.get("cache-control")).toBe("no-store");
+  });
+
+  it("finds the reservation for the order when only the Stripe ID is supplied", async () => {
+    const result = await POST(request({ stripeRefundId: "re_one", actorId }), context);
+    expect(await result.json()).toEqual({ result: "updated" });
+    expect(mocks.reconcile).toHaveBeenCalledWith(orderId, refundId, "re_one", actorId);
+  });
+
+  it("does not verify without an existing reservation", async () => {
+    mocks.lookup.mockResolvedValue({ data: null, error: null });
+    expect((await POST(request({ stripeRefundId: "re_one", actorId }), context)).status).toBe(409);
+    expect(mocks.reconcile).not.toHaveBeenCalled();
   });
 
   it("does not claim success when reconciliation fails", async () => {

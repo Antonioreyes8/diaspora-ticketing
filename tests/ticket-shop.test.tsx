@@ -4,6 +4,11 @@ import TicketShop, { restoreCart } from "@/app/ticket-shop";
 import { matchesCompletedCheckout } from "@/app/checkout/success/clear-completed-checkout";
 
 describe("ticketing storefront", () => {
+  it("links back to the configured main site", () => {
+    const html = renderToStaticMarkup(<TicketShop events={[]} mainSiteUrl="http://127.0.0.1:48711" />);
+    expect(html).toContain('href="http://127.0.0.1:48711"');
+  });
+
   it("displays ticket pricing while keeping unfinished checkout disabled", () => {
     const html = renderToStaticMarkup(<TicketShop events={[
       { id: 1, title: "Test event", date: "2027-01-01T12:00:00Z", location: "Venue", image: null, price: 2500, limit: 5 },

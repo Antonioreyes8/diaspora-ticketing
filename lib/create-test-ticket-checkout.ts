@@ -77,7 +77,7 @@ export async function createTestTicketCheckout(attemptId: string) {
   const stripe = getStripe();
   const db = getSupabaseAdmin();
   const { data: attempt, error: attemptError } = await db.from("checkout_attempts")
-    .select("id, stripe_checkout_session_id").eq("id", attemptId).maybeSingle();
+    .select("id, stripe_checkout_session_id, stripe_request").eq("id", attemptId).maybeSingle();
   if (attemptError) throw new Error("Could not load checkout attempt.", { cause: attemptError });
   if (!attempt) throw new Error("Checkout attempt not found.");
   const { items } = await loadCheckoutItems(db, attemptId);
@@ -86,13 +86,7 @@ export async function createTestTicketCheckout(attemptId: string) {
     throw new Error("One or more events are no longer available for checkout.");
   }
 
-  const loadRequest = async () => {
-    const { data, error } = await db.from("test_checkout_requests")
-      .select("request").eq("checkout_attempt_id", attemptId).maybeSingle();
-    if (error) throw new Error("Could not load the checkout request.", { cause: error });
-    return data?.request as unknown;
-  };
-  let stored = await loadRequest();
+  let stored: unknown = attempt.stripe_request;
   if (stored === undefined || stored === null) {
     if (attempt.stripe_checkout_session_id) throw new Error("Bound checkout has no stored request.");
     const site = process.env.TICKETING_SITE_URL;
@@ -118,10 +112,12 @@ export async function createTestTicketCheckout(attemptId: string) {
         return { ...item, title: event.title, image: event.img?.startsWith("https://") ? event.img : null };
       }),
     };
-    const { error } = await db.from("test_checkout_requests")
-      .insert({ checkout_attempt_id: attemptId, request });
-    if (error && error.code !== "23505") throw new Error("Could not save the checkout request.", { cause: error });
-    stored = error ? await loadRequest() : request;
+    const { data, error } = await db.rpc("reserve_checkout_request", {
+      p_attempt_id: attemptId,
+      p_request: request,
+    });
+    if (error) throw new Error("Could not save the checkout request.", { cause: error });
+    stored = data;
   }
   if (!isCheckoutRequest(stored) || stored.items.length !== items.size
     || stored.items.some((item) => {
